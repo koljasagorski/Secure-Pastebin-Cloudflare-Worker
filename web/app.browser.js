@@ -1,4 +1,5 @@
-import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, createPassphrase, forgetPassword, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT, KDF } from '/crypto.js';
+import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, createPassphrase, forgetPassword, parseFragment, createReadToken, encode, decode, readMessage, textLimit, KDF } from '/crypto.js';
+import { renderMarkdown, format } from '/markdown.browser.js';
 
 const $ = id => document.getElementById(id);
 const views = ['createView', 'resultBox', 'openView', 'passwordPrompt', 'decryptView'];
@@ -6,6 +7,7 @@ let link = null;
 let pendingData = null;
 let selectedFiles = [];
 let suggested = '';
+let previewing = false;
 let openedFiles = [];
 let viewVersion = 0;
 
@@ -66,18 +68,38 @@ function updateFileMode() {
   // Files are kept for at most 48 hours.
   for (const option of document.querySelectorAll('#expiresIn [data-text-only]')) option.hidden = option.disabled = file;
   if ($('expiresIn').selectedOptions[0]?.disabled) $('expiresIn').value = '86400';
-  updateSize();
+  updateEditor();
+}
+// Formatting and its preview are for text. Files have neither.
+function updateEditor() {
+  const file = selectedFiles.length > 0;
+  const markdown = $('markdown').checked && !file;
+  previewing &&= markdown;
+  $('markdownToggle').hidden = file;
+  $('formatBar').hidden = !markdown;
+  for (const button of document.querySelectorAll('[data-format]')) button.hidden = previewing;
+  $('previewBtn').textContent = previewing ? 'Edit' : 'Preview';
+  $('content').hidden = previewing;
+  $('preview').hidden = !previewing;
+  $('preview').replaceChildren();
+  const fits = updateSize();
+  if (!previewing) return;
+  if (!fits) $('preview').textContent = 'This message is too long.';
+  else if ($('content').value.trim()) $('preview').append(renderMarkdown($('content').value));
+  else $('preview').textContent = 'Nothing to preview yet.';
 }
 function updateSize() {
   if (selectedFiles.length) {
     $('byteCount').textContent = `${formatSize(totalSize(selectedFiles))} / 100 MB`;
     $('byteCount').classList.remove('over-limit');
-    return;
+    return true;
   }
   const bytes = new TextEncoder().encode($('content').value).length;
   $('byteCount').textContent = `${bytes ? (bytes / 1024).toFixed(1) : '0'} / 64 KiB`;
-  $('byteCount').classList.toggle('over-limit', bytes > MAX_PLAINTEXT);
-  $('content').setAttribute('aria-invalid', String(bytes > MAX_PLAINTEXT));
+  const fits = bytes <= textLimit($('markdown').checked);
+  $('byteCount').classList.toggle('over-limit', !fits);
+  $('content').setAttribute('aria-invalid', String(!fits));
+  return fits;
 }
 
 async function api(path, body) {
@@ -115,6 +137,26 @@ function uploadFiles(ciphertext, meta, onProgress) {
 }
 
 $('content').addEventListener('input', updateSize);
+$('markdown').addEventListener('change', updateEditor);
+$('previewBtn').addEventListener('click', () => {
+  previewing = !previewing;
+  updateEditor();
+  if (!previewing) $('content').focus();
+});
+for (const button of document.querySelectorAll('[data-format]')) {
+  button.addEventListener('click', () => {
+    const field = $('content');
+    const change = format(button.dataset.format, field.value, field.selectionStart, field.selectionEnd);
+    field.focus();
+    field.setSelectionRange(change.start, change.end);
+    // insertText keeps undo working. setRangeText is for browsers that do not support it here.
+    if (!document.execCommand('insertText', false, change.text)) field.setRangeText(change.text);
+    field.setSelectionRange(change.from, change.to);
+    updateSize();
+  });
+}
+// A browser can restore the switch when the page is reloaded.
+updateEditor();
 $('fileInput').addEventListener('change', () => {
   // Each selection adds to the list. Matching names and dates do not prove that two files are the same, so both stay.
   const added = [...$('fileInput').files];
@@ -167,12 +209,13 @@ $('createView').addEventListener('submit', async event => {
     short: $('enablePassword').checked && $('enableShort').checked,
   };
   const text = $('content').value;
+  const markdown = $('markdown').checked;
   const files = selectedFiles;
   $('createFields').disabled = true;
   $('createView').setAttribute('aria-busy', 'true');
   $('btnText').textContent = 'Encrypting…';
   try {
-    const encrypted = files.length ? await encryptFiles(files, options.password) : await encrypt(text, options.password);
+    const encrypted = files.length ? await encryptFiles(files, options.password) : await encrypt(text, options.password, markdown);
     const access = await createReadToken();
     if (currentVersion !== viewVersion) return;
     $('btnText').textContent = 'Creating link…';
@@ -208,6 +251,7 @@ $('createView').addEventListener('submit', async event => {
     $('passwordInput').value = '';
     $('enableShort').checked = false;
     selectedFiles = [];
+    previewing = false;
     updateFileMode();
     const subject = files.length > 1 ? 'Your files are' : files.length ? 'Your file is' : 'Your message is';
     setView('resultBox', 'Ready to share.', `${subject} encrypted. The next step is yours.`);
@@ -221,17 +265,30 @@ $('createView').addEventListener('submit', async event => {
   }
 });
 
+// A one-time message cannot be opened again. If formatting ever fails, its text is shown as it is.
+function showFormatted(text) {
+  try {
+    $('renderedContent').replaceChildren(renderMarkdown(text));
+    return true;
+  } catch { return false; }
+}
+function showSource(source) {
+  $('decryptedContent').hidden = !source;
+  $('renderedContent').hidden = source;
+  $('sourceBtn').textContent = source ? 'Show formatted' : 'Show source';
+}
+$('sourceBtn').addEventListener('click', () => showSource($('decryptedContent').hidden));
+
 async function reveal(password = null) {
   const currentLink = link;
   const currentData = pendingData;
   // Short links carry no key. Their salt comes from the server and the password does the rest.
   const secret = currentLink.short ? currentData.salt : currentLink.secret;
   const kdf = currentLink.short ? currentData.kdf : currentLink.kdf;
-  const plaintext = currentData.file ? null : await decrypt(currentData.data, secret, password, kdf);
+  const message = currentData.file ? null : readMessage(await decrypt(currentData.data, secret, password, kdf));
   const opened = currentData.file ? await decryptFiles(currentData.iv, currentData.bytes, secret, password, kdf) : null;
   // A fragment change during decryption must not reveal a previous message.
   if (link !== currentLink || pendingData !== currentData) return;
-  $('decryptedContent').hidden = Boolean(opened);
   $('copyMessageBtn').hidden = Boolean(opened);
   $('fileResult').hidden = !opened;
   openedFiles = opened ?? [];
@@ -239,7 +296,10 @@ async function reveal(password = null) {
   $('openedFiles').replaceChildren(...openedFiles.map(file =>
     fileRow(file.name, file.data.length, several && 'Download', () => download(file))));
   $('downloadLabel').textContent = several ? `Download all ${openedFiles.length} files` : 'Download file';
-  if (!opened) $('decryptedContent').textContent = plaintext;
+  if (message) $('decryptedContent').textContent = message.text;
+  $('sourceBtn').hidden = !(message?.markdown && showFormatted(message.text));
+  showSource($('sourceBtn').hidden);
+  if (opened) $('decryptedContent').hidden = true;
   $('burnNotice').hidden = !currentData.burnAfterRead;
   $('decryptPassword').value = '';
   pendingData = null;
@@ -365,6 +425,11 @@ $('copyMessageBtn').addEventListener('click', async () => {
   } catch { $('messageCopyStatus').textContent = 'Clipboard access is unavailable. Select and copy the message manually.'; }
 });
 
+// Removes the text of the message from the page, including its formatted copies.
+function clearMessage() {
+  for (const id of ['decryptedContent', 'renderedContent', 'preview']) $(id).replaceChildren();
+}
+
 function openFragment() {
   // /k7m2xq is a short link. Everything else needs a fragment.
   const shortCode = /^\/([2-9a-hj-km-np-z]{6})$/i.exec(location.pathname)?.[1].toLowerCase();
@@ -377,7 +442,7 @@ function openFragment() {
   link = null;
   for (const id of ['content', 'passwordInput', 'shareUrl', 'shortUrl', 'sharePassphrase']) $(id).value = '';
   showSuggestion('');
-  $('decryptedContent').textContent = '';
+  clearMessage();
   $('decryptPassword').value = '';
   $('passwordError').hidden = true;
   $('decryptPassword').removeAttribute('aria-invalid');
@@ -410,7 +475,7 @@ window.addEventListener('pagehide', () => {
   link = null;
   for (const id of ['content', 'passwordInput', 'decryptPassword', 'shareUrl', 'shortUrl', 'sharePassphrase']) $(id).value = '';
   showSuggestion('');
-  $('decryptedContent').textContent = '';
+  clearMessage();
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

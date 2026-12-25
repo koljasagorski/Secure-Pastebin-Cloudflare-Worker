@@ -22,7 +22,15 @@ The interface focuses on writing and sharing: a large editor, a compact settings
 - **Files:** instead of text you can attach **up to 100 files, 100 MB in total** (the Workers request body limit, minus a little overhead for the metadata). The browser packs them into one bundle and encrypts it with AES-256-GCM; names, types, sizes, and the number of files are encrypted too. All files share one link, one expiration, and one retrieval: burn-after-reading releases the whole bundle once. The recipient can save files individually or all at once. Ciphertext is stored in **Cloudflare R2** (EU jurisdiction), never plaintext. Files are kept for **at most 48 hours** (1 hour, 1 day, or 2 days). Expiry is enforced on every read, the 15-minute cron deletes expired objects from R2 and D1. The same cron deletes files older than an hour that have no D1 row, such as one left behind when deleting it after a one-time read failed, and an R2 lifecycle rule (`expire-after-2d`) removes anything the cron might miss.
 - **Short link (opt-in):** with a password you can tick "Also create a short link" (off by default) to get a link like `p.sgr.ski/k7m2xq`: six characters, no look-alikes. It carries no key, so the password does all the protecting. The server stores the public password salt and the SHA-256 of a **password-derived proof** (split from the AES key with HKDF, so it cannot yield that key). Opening works in two steps: the server first returns only the salt and the derivation method (unknown codes get fake ones keyed with a random server-side secret stored in D1, so existence is not revealed), then releases or burns the message only for a matching proof. Guessing a code therefore gets no ciphertext and cannot consume a one-time message. After **ten wrong passwords** in a row the short link stops working until it expires; the full link is unaffected. The counter is updated atomically before the message is looked up, so parallel guesses do not get past it, and a correct password resets it. The trade-off: anyone who knows a code can lock that short link on purpose. Full links work with or without a password.
 
-Whitespace, code, and Unicode text are preserved. Message text is displayed as text, never rendered as HTML. Losing the complete link means losing access.
+### Markdown
+
+Switch on **Markdown** above the message (off by default) for headings, lists, links, tables, and code. A few buttons insert the formatting and **Preview** shows the result. The recipient sees the formatted text and can switch to the source. Format passwords and other exact text as code. Otherwise characters such as `*` and `_` in them can count as formatting and disappear.
+
+The rules are those of [CommonMark](https://commonmark.org/), plus tables, strikethrough, task lists, and bare links as on GitHub. Single line breaks are kept. HTML, link references, and footnotes stay as typed. Images are shown as links, so opening a message never contacts another site. Links must start with `http`, `https`, or `mailto` and open in a new tab. The host or mail address they lead to is shown after them, unless their text already is that address. The renderer is part of this repository (`web/markdown.browser.js`), so no third-party library handles the decrypted text.
+
+The setting is encrypted together with the text, as a ten-byte mark in front of it. The server cannot tell which messages use Markdown.
+
+Whitespace, code, and Unicode text are preserved. Without Markdown, a message is displayed exactly as typed. HTML in a message is never rendered. Losing the complete link means losing access.
 
 ## Encryption and privacy
 
@@ -47,7 +55,7 @@ Expiration is checked on every retrieval and never extended or shortened by read
 
 This is not an audited cryptographic product. You trust the code served by the operator, your browser, and your device. A compromised host could serve altered JavaScript; a compromised browser or extension could read the fragment or plaintext. Link-sharing services and browser history can retain complete links. Passwords are susceptible to offline guessing if an attacker obtains both the ciphertext and password salt; use a strong passphrase.
 
-AES-GCM already provides authenticated encryption. The password KDF uses the [OWASP-listed PBKDF2-HMAC-SHA-256 work factor](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2) and native Web Crypto. A memory-hard KDF such as Argon2id could improve resistance to password guessing, but would add a client implementation/WASM dependency and require a separately reviewed format migration. No claim of a cryptographic audit or guaranteed secure deletion is made. See [SECURITY.md](SECURITY.md) for the threat model and reporting guidance.
+AES-GCM already provides authenticated encryption. The password KDF is Argon2id, which needs 64 MiB of memory for every guess. Browsers do not offer it natively, so its JavaScript implementation is bundled with the application. Password links created before 2026-12-25 use PBKDF2-HMAC-SHA-256 with 600,000 iterations and still open until they expire. No claim of a cryptographic audit or guaranteed secure deletion is made. See [SECURITY.md](SECURITY.md) for the threat model and reporting guidance.
 
 ## Handover notes
 
@@ -121,19 +129,19 @@ Creation is limited to 10 requests/minute and retrieval to 60 requests/minute pe
 
 **Version 2 is a storage/API/link-format change.** Existing version 1 KV data and links are not migrated or read by this version. For an existing v1 installation, keep its Worker/domain available until its messages expire before switching. This repository's `p.sgr.ski` deployment starts with a new database.
 
-**Current v3 links add read authorization without changing the AES-GCM envelope.** Migration `0002_read_tokens.sql` adds a nullable digest column. Existing v2 messages remain readable until their original expiration; all new creates require a digest. New links have the form `#v3:id:key-or-salt:read-token[:pwd2]`. Tabs opened before this update must refresh before creating another message. The migration is additive and runs before deploying the new Worker.
+**Current v3 links add read authorization without changing the AES-GCM envelope.** Migration `0002_read_tokens.sql` adds a nullable digest column. Existing v2 messages remain readable until their original expiration; all new creates require a digest. New links have the form `#v3:id:key-or-salt:read-token[:pwd3]`; `pwd2` marks password links created before 2026-12-25. Tabs opened before this update must refresh before creating another message. The migration is additive and runs before deploying the new Worker.
 
 ## Layout
 
 ```text
 src/worker.ts             HTTP API, security headers, D1 storage, cleanup
-web/                     HTML, CSS, browser application and crypto
+web/                     HTML, CSS, browser application, Markdown and crypto
 scripts/                 Entry point for the bundled Argon2id implementation
 web/fonts/               Self-hosted DM Sans and its OFL license
 migrations/              Versioned D1 schema
 worker-configuration.d.ts Generated platform/binding types
 wrangler.jsonc           Cloudflare deployment configuration
-test/                   Crypto and local-runtime regression tests
+test/                   Crypto, Markdown and local-runtime regression tests
 .github/                 CI and Dependabot configuration
 ```
 

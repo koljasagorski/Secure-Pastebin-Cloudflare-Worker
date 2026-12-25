@@ -4,6 +4,7 @@ import APP from '../web/app.browser.js';
 import CRYPTO from '../web/crypto.browser.js';
 import ARGON2 from '../web/argon2.browser.js';
 import WORDS from '../web/words.browser.js';
+import MARKDOWN from '../web/markdown.browser.js';
 import ICON from '../web/favicon.svg';
 import FONT from '../web/fonts/dm-sans.woff2';
 
@@ -295,6 +296,7 @@ export default {
         '/crypto.js': [CRYPTO, 'text/javascript; charset=utf-8'],
         '/argon2.browser.js': [ARGON2, 'text/javascript; charset=utf-8'],
         '/words.browser.js': [WORDS, 'text/javascript; charset=utf-8'],
+        '/markdown.browser.js': [MARKDOWN, 'text/javascript; charset=utf-8'],
         '/favicon.svg': [ICON, 'image/svg+xml'],
         '/favicon.ico': [ICON, 'image/svg+xml'],
       };
