@@ -12,13 +12,14 @@ export const KDF = 'argon2id';
 export const LEGACY_KDF = 'pbkdf2';
 const ARGON2 = { m: 65536, t: 3, p: 1, dkLen: 32, asyncTick: 20 };
 export const ITERATIONS = 600000;
-// Cloudflare Workers accept at most 100 MB per request on Free/Pro, so all files go up together in one request.
-export const MAX_REQUEST = 100_000_000;
 export const MAX_FILES = 100;
 const GCM_TAG = 16;
-// The metadata counts towards the limit too; encryptFiles checks the exact size.
-export const MAX_FILE_BYTES = MAX_REQUEST - GCM_TAG - 4;
-const TOO_LARGE = 'The files exceed the 100 MB limit';
+// Files are encrypted in chunks, and each encrypted chunk is one part of the upload. The server expects the same sizes.
+export const CHUNK = 8 * 1024 * 1024;
+const PLAIN_CHUNK = CHUNK - GCM_TAG;
+export const MAX_UPLOAD = 1_000_000_000;
+const MAX_FILE_META = 1024 * 1024;
+const TOO_LARGE = 'The files exceed the 1 GB limit';
 
 export function encode(bytes) {
   let raw = '';
@@ -130,11 +131,23 @@ export function checkFiles(files) {
   if (files.length > MAX_FILES) throw new Error(`Choose at most ${MAX_FILES} files`);
   const empty = files.find(file => !file.size);
   if (empty) throw new Error(`The file “${empty.name}” is empty`);
-  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_FILE_BYTES) throw new Error(TOO_LARGE);
+  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_UPLOAD) throw new Error(TOO_LARGE);
+}
+
+// The STREAM construction: every chunk has its own nonce, made of a random prefix, its position, and whether it is the
+// last one. Chunks can therefore not be reordered, repeated, or left out, and a cut-off file does not open.
+const FILE_FORMAT = new TextEncoder().encode('paste-files-v3');
+function chunkCipher(prefix, index, last) {
+  const iv = new Uint8Array(12);
+  iv.set(prefix);
+  new DataView(iv.buffer).setUint32(7, index);
+  iv[11] = Number(last);
+  return { name: 'AES-GCM', iv, additionalData: FILE_FORMAT };
 }
 
 // Layout before encryption: 4-byte big-endian metadata length, metadata JSON, then the bytes of all files in order.
 // Names, types, sizes, and the number of files are therefore encrypted together with the content.
+// The chunks are encrypted one by one while they are uploaded, so a large file never has to fit into memory.
 export async function encryptFiles(files, password = null) {
   checkFiles(files);
   const meta = new TextEncoder().encode(JSON.stringify({
@@ -146,24 +159,52 @@ export async function encryptFiles(files, password = null) {
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, meta.length);
   const bundle = new Blob([length, meta, ...files]);
-  if (bundle.size + GCM_TAG > MAX_REQUEST) throw new Error(TOO_LARGE);
+  const count = Math.ceil(bundle.size / PLAIN_CHUNK);
+  const size = bundle.size + count * GCM_TAG;
+  if (size > MAX_UPLOAD) throw new Error(TOO_LARGE);
   const { secret, key } = await newKey(password);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, await bundle.arrayBuffer());
-  return { iv: encode(iv), ciphertext, secret: encode(secret), hasPassword: password !== null };
+  const prefix = crypto.getRandomValues(new Uint8Array(7));
+  // A generator hands out each chunk once. Encrypting one again after the file has changed would reuse its nonce.
+  async function* encryptChunks() {
+    for (let index = 0; index < count; index++) {
+      const plain = await bundle.slice(index * PLAIN_CHUNK, (index + 1) * PLAIN_CHUNK).arrayBuffer();
+      yield { index, bytes: await crypto.subtle.encrypt(chunkCipher(prefix, index, index === count - 1), key, plain) };
+    }
+  }
+  return { version: 3, iv: encode(prefix), size, count, chunks: encryptChunks(), secret: encode(secret), hasPassword: password !== null };
 }
 
-export async function decryptFiles(iv, ciphertext, secret, password = null, kdf = KDF) {
-  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(iv) }, await openKey(secret, password, kdf), ciphertext));
-  let offset = 4 + new DataView(plain.buffer).getUint32(0);
-  if (offset > plain.length) throw new Error('Invalid file');
-  const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain.subarray(4, offset)));
+// `ciphertext` is a Blob, and so are the files that come out. Browsers can keep those outside of memory.
+export async function decryptFiles({ version = 2, iv }, ciphertext, secret, password = null, kdf = KDF, onProgress = () => {}) {
+  if (version !== 2 && version !== 3) throw new Error('Unsupported file format');
+  const key = await openKey(secret, password, kdf);
+  const parts = [];
+  if (version === 2) {
+    // Files uploaded before the chunked format hold everything in one piece.
+    parts.push(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(iv) }, key, await ciphertext.arrayBuffer()));
+  } else {
+    const prefix = decode(iv);
+    if (prefix.length !== 7) throw new Error('Invalid file');
+    for (let index = 0, at = 0; at < ciphertext.size; index++, at += CHUNK) {
+      const chunk = await ciphertext.slice(at, at + CHUNK).arrayBuffer();
+      parts.push(new Blob([await crypto.subtle.decrypt(chunkCipher(prefix, index, at + CHUNK >= ciphertext.size), key, chunk)]));
+      onProgress(Math.min(1, (at + CHUNK) / ciphertext.size));
+    }
+  }
+  const plain = new Blob(parts);
+  if (plain.size < 4) throw new Error('Invalid file');
+  const length = new DataView(await plain.slice(0, 4).arrayBuffer()).getUint32(0);
+  let offset = 4 + length;
+  if (length > MAX_FILE_META || offset > plain.size) throw new Error('Invalid file');
+  const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await plain.slice(4, offset).arrayBuffer()));
   // Links created before multi-file support hold the metadata of their only file at the top level.
-  const files = (meta.files ?? [meta]).map(({ name, type, size }) => {
-    if (!Number.isSafeInteger(size) || size < 0 || offset + size > plain.length) throw new Error('Invalid file');
-    return { name: String(name), type: String(type), data: plain.subarray(offset, offset += size) };
+  const list = meta.files ?? [meta];
+  if (list.length > MAX_FILES) throw new Error('Invalid file');
+  const files = list.map(({ name, type, size }) => {
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > plain.size) throw new Error('Invalid file');
+    return { name: String(name), type: String(type), data: plain.slice(offset, offset += size) };
   });
-  if (!files.length || offset !== plain.length) throw new Error('Invalid file');
+  if (!files.length || offset !== plain.size) throw new Error('Invalid file');
   return files;
 }
 
@@ -187,7 +228,8 @@ export async function decrypt(envelope, secret, password = null, kdf = KDF) {
   if (envelope.version !== 2) throw new Error('Unsupported message format');
   const key = await openKey(secret, password, kdf);
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv) }, key, decode(envelope.data));
-  return new TextDecoder('utf-8', { fatal: true }).decode(data);
+  // ignoreBOM keeps a byte order mark at the start. Without it, the text would come out changed.
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 }
 
 // Separates the text of a decrypted message from the mark that it is Markdown.

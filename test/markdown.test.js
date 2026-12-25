@@ -60,6 +60,8 @@ const examples = {
     ['> a\nb\n> - c\n\n---', '<blockquote><p>a<br>b</p><ul><li>c</li></ul></blockquote><hr>'],
     ['```js\n<b>\n\n  *c*\n```\nd', '<pre><code>&lt;b&gt;\n\n  *c*</code></pre><p>d</p>'],
     ['    a\n\n\tb\n\nc', '<pre><code>a\n\nb</code></pre><p>c</p>'],
+    ['``` JS title\nlet a = 1;\n```', '<pre><code><span class="hl-keyword">let</span> a = <span class="hl-number">1</span>;</code></pre>'],
+    ['~~~unknown\nlet\n~~~\n```\nlet\n```', '<pre><code>let</code></pre><pre><code>let</code></pre>'],
     ['- ~~~\n  a\n   b\n  ~~~~', '<ul><li><pre><code>a\n b</code></pre></li></ul>'],
   ],
   'tables': [
@@ -121,8 +123,8 @@ test('Markdown: links open in a new tab, isolated from the text around them', ()
 test('Markdown: any text renders with known elements and safe links only', () => {
   const parts = ['a', ' ', '\n', '\n\n', '\t', '    ', '*', '**', '_', '~~', '`', '```', '- ', '1. ', '> ', '# ', '---', '|', '|-|-|\n', '|a|b|\n', '[', ']', '![', '(', ')',
     '](', '](https://a.example)', '](javascript:x)', '<', '>', '<https://a.example>', 'https://a.example', 'javascript:', '"', '\\', '\u202e', '\u2069', '\u3000', '\ud83d', '\0', '😀',
-    'https://\u0430.example/', 'xn--80a.example', '\\@'];
-  const names = new Set(['p', 'br', 'hr', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'a', 'bdi', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+    'https://\u0430.example/', 'xn--80a.example', '\\@', '```js\n'];
+  const names = new Set(['span', 'p', 'br', 'hr', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'a', 'bdi', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
   const attributes = new Set(['name', 'children', 'depth', 'className', 'dir', 'start', 'href', 'target', 'rel', 'tabIndex', 'role', 'aria-label']);
   let seed = 1;
   const random = limit => (seed = seed * 48271 % 2147483647) % limit;
@@ -157,6 +159,7 @@ test('Markdown: a message cannot make the page hang or nest too deeply', () => {
     `${'*a '.repeat(8000)}${'b* '.repeat(8000)}`,
     `${'['.repeat(20000)}a${'](https://a.example)'.repeat(2200)}`,
     `\` ${fill('a')}\``,
+    `\`\`\`js\n${fill('1 a ')}`,
     `|${'a|'.repeat(100)}\n|${'-|'.repeat(100)}\n${'|a|\n'.repeat(16000)}`,
     `|${'a|'.repeat(2000)}\n|${'-|'.repeat(2000)}\n${'|a|\n'.repeat(12000)}`,
   ]) {

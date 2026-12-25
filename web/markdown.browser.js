@@ -8,6 +8,8 @@
 // breaks are kept. HTML, entities, link references, and footnotes are not supported and stay as typed.
 // A message can be written to be slow to read, so nesting is limited and no step scans the same text again and again.
 
+import { highlight } from './highlight.browser.js';
+
 const MAX_DEPTH = 20; // Quotes and lists in each other, or formatting in formatting. Anything deeper stays text.
 const MAX_COLUMNS = 100; // Browsers need seconds to lay out tables that are much wider and have thousands of rows.
 const MAX_LABEL = 300; // Where a link leads is shown after its text. A longer text could push that out of view.
@@ -148,7 +150,8 @@ function parseBlocks(source) {
       }
       const fence = /^(?:`{3,}|~{3,})/.exec(text)?.[0];
       if (fence && !(fence[0] === '`' && text.includes('`', fence.length))) {
-        add({ type: 'code', fence, indent: width, lines: [] });
+        const language = /^[ \t]*([\w+#-]+)/.exec(text.slice(fence.length))?.[1];
+        add({ type: 'code', fence, language, indent: width, lines: [] });
         return true;
       }
       if (container.type === 'text' && /^(?:=+|-+)[ \t]*$/.test(text)) {
@@ -556,11 +559,21 @@ function buildBlock(doc, block) {
     return quote;
   }
   if (block.type === 'code') {
-    const { fence, lines } = block;
+    const { fence, language, lines } = block;
     while (!fence && isBlank(lines.at(-1))) lines.pop();
     const frame = doc.createElement('pre');
     const code = doc.createElement('code');
-    code.append(lines.join('\n'));
+    const text = lines.join('\n');
+    for (const [kind, part] of highlight(text, language) ?? [['', text]]) {
+      if (!kind) {
+        code.append(part);
+        continue;
+      }
+      const span = doc.createElement('span');
+      span.className = `hl-${kind}`;
+      span.append(part);
+      code.append(span);
+    }
     frame.append(code);
     return frame;
   }

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Paste. Verify the code.</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <a class="wordmark" href="/" aria-label="Paste, new message">paste<span>.</span></a>
+    </header>
+    <main class="verify">
+      <div class="intro">
+        <h1>Check it <span>yourself.</span></h1>
+        <p>Your messages are only as private as the code this website sends you. Here is how to compare it with the public source.</p>
+      </div>
+      <section>
+        <h2>Compare with the source</h2>
+        <p>This website says that it was built from this commit:</p>
+        <p class="hash"><!-- commit --></p>
+        <p>Do not take its word for it. Build that commit yourself and compare every file:</p>
+        <pre><code>git clone https://github.com/koljasagorski/Secure-Pastebin-Cloudflare-Worker
+cd Secure-Pastebin-Cloudflare-Worker
+git checkout &lt;commit&gt;
+npm ci &amp;&amp; npm run build &amp;&amp; npm run verify</code></pre>
+        <p>An independent job on GitHub does the same every day. Both see what the website sends to them at that moment. A manipulated server could still send something else to you.</p>
+      </section>
+      <section>
+        <h2>SHA-256 of every file</h2>
+        <p>The first line covers the scripts and the style sheet: the page contains their hashes, and current browsers refuse files that do not match. Compare <code>/spaste.mjs</code>, the command line tool, on its own before you run it.</p>
+        <div class="table-frame" tabindex="0" role="region" aria-label="Hashes">
+          <table>
+          <!-- files -->
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

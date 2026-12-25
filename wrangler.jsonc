@@ -18,8 +18,10 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "secure-pastebin-files", "jurisdiction": "eu" }],
   "ratelimits": [
     { "name": "CREATE_LIMITER", "namespace_id": "13995485401", "simple": { "limit": 10, "period": 60 } },
-    { "name": "READ_LIMITER", "namespace_id": "13995485402", "simple": { "limit": 60, "period": 60 } }
+    { "name": "READ_LIMITER", "namespace_id": "13995485402", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PART_LIMITER", "namespace_id": "13995485403", "simple": { "limit": 300, "period": 60 } }
   ],
+  "vars": { "DAILY_UPLOAD_MB": 20000, "DAILY_TEXT_MB": 100 },
   "triggers": { "crons": ["*/15 * * * *"] },
   "observability": {
     "enabled": true,
@@ -27,6 +29,6 @@
     "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false }
   },
-  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.svg", "**/*.browser.js"], "fallthrough": true },
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.svg", "**/*.txt", "**/*.browser.js"], "fallthrough": true },
     { "type": "Data", "globs": ["**/*.woff2"], "fallthrough": true }]
 }

@@ -5,3 +5,5 @@ dist/
 .env*
 .DS_Store
 web/argon2.browser.js
+web/spaste.browser.js
+web/commit.txt
