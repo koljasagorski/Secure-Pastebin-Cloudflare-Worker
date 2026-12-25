@@ -198,7 +198,9 @@ export async function decryptFiles({ version = 2, iv }, ciphertext, secret, pass
   if (length > MAX_FILE_META || offset > plain.size) throw new Error('Invalid file');
   const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await plain.slice(4, offset).arrayBuffer()));
   // Links created before multi-file support hold the metadata of their only file at the top level.
-  const files = (meta.files ?? [meta]).map(({ name, type, size }) => {
+  const list = meta.files ?? [meta];
+  if (list.length > MAX_FILES) throw new Error('Invalid file');
+  const files = list.map(({ name, type, size }) => {
     if (!Number.isSafeInteger(size) || size < 0 || offset + size > plain.size) throw new Error('Invalid file');
     return { name: String(name), type: String(type), data: plain.slice(offset, offset += size) };
   });
@@ -226,7 +228,8 @@ export async function decrypt(envelope, secret, password = null, kdf = KDF) {
   if (envelope.version !== 2) throw new Error('Unsupported message format');
   const key = await openKey(secret, password, kdf);
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv) }, key, decode(envelope.data));
-  return new TextDecoder('utf-8', { fatal: true }).decode(data);
+  // ignoreBOM keeps a byte order mark at the start. Without it, the text would come out changed.
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 }
 
 // Separates the text of a decrypted message from the mark that it is Markdown.

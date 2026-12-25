@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // spaste: sends and opens encrypted messages in the terminal. Links work here and on the website.
-import { openAsBlob, openSync } from 'node:fs';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { constants, openAsBlob, openSync } from 'node:fs';
+import { access, mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { ReadStream } from 'node:tty';
 import { parseArgs } from 'node:util';
@@ -38,11 +38,11 @@ function progress(label) {
 }
 
 // Standard input can be the message, so the password comes from the terminal itself.
-function askPassword(question) {
-  if (process.env.SPASTE_PASSWORD) return Promise.resolve(process.env.SPASTE_PASSWORD);
+function askPassword(question, again = false) {
+  if (process.env.SPASTE_PASSWORD && !again) return Promise.resolve(process.env.SPASTE_PASSWORD);
   let terminal;
   try { terminal = new ReadStream(openSync(process.platform === 'win32' ? '\\\\.\\CONIN$' : '/dev/tty', 'r')); }
-  catch { throw new Error('There is no terminal to ask for a password. Set SPASTE_PASSWORD instead'); }
+  catch { throw new Error(again ? 'Wrong password' : 'There is no terminal to ask for a password. Set SPASTE_PASSWORD instead'); }
   process.stderr.write(question);
   terminal.setRawMode(true);
   terminal.setEncoding('utf8');
@@ -68,7 +68,7 @@ function askPassword(question) {
 async function readInput() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)); }
   catch { throw new Error('Standard input is not text. Send it as a file instead: spaste <file>'); }
 }
 
@@ -109,17 +109,42 @@ async function send(paths, values) {
   say(`Available until ${new Date(result.expiresAt).toLocaleString()}`);
 }
 
-// Never overwrites a file, and never creates a hidden one or one outside of the folder.
-async function save(folder, file) {
-  const name = printable(file.name).replace(/[\\/:*?"<>|\n\t\ufffd]/g, '_').replace(/^\.+/, '_') || 'file';
-  const extension = extname(name);
+// Never overwrites a file, and never creates a hidden one or one outside of the folder. Windows would write "con.txt" to
+// the console and ignore dots and spaces at the end. File systems allow 255 bytes.
+async function save(folder, original, data) {
+  const name = [...printable(original).replace(/[\\/:*?"<>|\n\t\ufffd]/g, '_')].slice(0, 255).join('')
+    .replace(/^\.+/, '_').replace(/[. ]+$/, '').replace(/^(?:con|prn|aux|nul|com\d|lpt\d) *(?=\.|$)/i, '_$&') || 'file';
+  const extension = extname(name).length > 20 ? '' : extname(name);
   for (let number = 1; ; number++) {
-    const path = join(folder, number === 1 ? name : `${name.slice(0, name.length - extension.length)} (${number})${extension}`);
+    const ending = `${number === 1 ? '' : ` (${number})`}${extension}`;
+    const stem = [...name.slice(0, name.length - extension.length)];
+    while (Buffer.byteLength(stem.join('') + ending) > 255) stem.pop();
+    const path = join(folder, stem.join('') + ending);
+    let file;
+    try { file = await open(path, 'wx'); } catch (error) {
+      if (error.code === 'EEXIST') continue;
+      throw error;
+    }
     try {
-      await writeFile(path, file.data.stream(), { flag: 'wx' });
+      await file.writeFile(data.stream());
       return say(`Saved ${path}`);
-    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } catch (error) {
+      await rm(path, { force: true });
+      throw error;
+    } finally { await file.close(); }
   }
+}
+
+// The message may be gone from the server already, so a file that cannot be saved must not take the others with it.
+async function saveAll(folder, files) {
+  let lost = 0;
+  for (const { name, data } of files) {
+    try { await save(folder, name, data).catch(() => save(folder, 'file', data)); } catch (error) {
+      say(`Could not save ${printable(name)}: ${printable(error.message)}`);
+      lost++;
+    }
+  }
+  if (lost) throw new Error(`${lost} of ${files.length} files could not be saved`);
 }
 
 async function get(address, folder) {
@@ -127,28 +152,27 @@ async function get(address, folder) {
   const origin = serverOrigin(url.origin);
   const shortCode = !url.hash && /^\/([2-9a-hj-km-np-z]{6})$/i.exec(url.pathname)?.[1].toLowerCase();
   const link = shortCode ? { hasPassword: true } : parseFragment(url.hash);
+  // Retrieving a message can delete it from the server, so everything that can fail comes before that.
   await mkdir(folder, { recursive: true });
+  await access(folder, constants.W_OK).catch(() => { throw new Error(`Cannot write to ${folder}. Choose another folder with --output`); });
   const onProgress = progress('Downloading');
-  const ask = () => askPassword('Password: ');
 
   let { secret, kdf } = link;
-  let password = null;
+  let password = link.hasPassword ? await askPassword('Password: ') : null;
   let data;
   if (shortCode) {
     ({ salt: secret, kdf } = await (await post(`${origin}/api/short/${shortCode}`, {})).json());
-    password = await ask();
     const { proof } = await authProof(password, secret, kdf);
     try { data = await fetchPaste(`${origin}/api/short/${shortCode}`, { proof }, onProgress); }
     catch (error) { throw error.status === 404 ? new Error('Wrong password, or the message is no longer available') : error; }
   } else {
     data = await fetchPaste(`${origin}/api/read/${link.id}`, link.readToken ? { readToken: link.readToken } : {}, onProgress);
-    if (link.hasPassword) password = await ask();
   }
   // The message may be gone from the server already, so a wrong password must not end the program.
   for (;;) {
     try {
       if (data.file) {
-        for (const file of await decryptFiles(data, data.bytes, secret, password, kdf)) await save(folder, file);
+        await saveAll(folder, await decryptFiles(data, data.bytes, secret, password, kdf));
       } else {
         const { text } = readMessage(await decrypt(data.data, secret, password, kdf));
         process.stdout.write(process.stdout.isTTY ? `${printable(text).replace(/\n$/, '')}\n` : text);
@@ -156,9 +180,9 @@ async function get(address, folder) {
       break;
     } catch (error) {
       if (error.name !== 'OperationError') throw error;
-      if (password === null || process.env.SPASTE_PASSWORD) throw new Error(password === null ? 'The message could not be decrypted' : 'Wrong password');
-      say('That password did not work.');
-      password = await ask();
+      if (password === null) throw new Error('The message could not be decrypted');
+      say(`That password did not work.${data.burnAfterRead ? ' The message can no longer be retrieved again, so do not close this program.' : ''}`);
+      password = await askPassword('Password: ', true);
     }
   }
   if (data.burnAfterRead) say('This message can no longer be opened again.');

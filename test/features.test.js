@@ -147,7 +147,12 @@ test('uploads in parts reject wrong sizes, unknown uploads, and incomplete or re
   const finish = (key, list) => post(`${origin}/api/upload/${key}/finish`, { etags: list }).then(response => response.json());
   await fails(finish(id, [1, 2]), 400);
   assert.equal((await finish(id, etags)).id, id);
+  // The first answer can get lost, so the same end gives the same result again, but not for long.
+  const again = await finish(id, etags);
+  assert.deepEqual([again.id, again.expiresAt], [id, (await row(id)).expires_at]);
+  await db.prepare('UPDATE pastes SET created = created - 3600000 WHERE id = ?').bind(id).run();
   await fails(finish(id, etags), 404);
+  assert.ok(await bucket.head(id));
   assert.equal(JSON.parse((await row(id)).encrypted_data).version, 3);
 
   const incomplete = (await start()).id;
@@ -163,6 +168,40 @@ test('uploads in parts reject wrong sizes, unknown uploads, and incomplete or re
   await fails(finish(stale, etags), 404);
   await cleanUp();
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM uploads').first()).n, 0);
+});
+
+test('an upload survives a lost connection at its very end, and parallel ends create one message', async () => {
+  const previous = globalThis.fetch;
+  let lost = 0;
+  globalThis.fetch = async (url, options) => {
+    const response = await previous(url, options);
+    if (!url.endsWith('/finish') || lost++) return response;
+    await response.arrayBuffer();
+    throw new TypeError('connection lost');
+  };
+  try {
+    const { link, open } = await create({ files: [new File([bytes(CHUNK + 5)], 'x')] });
+    assert.equal(lost, 2);
+    assert.equal((await decryptFiles(await open(), (await open()).bytes, link.secret))[0].data.size, CHUNK + 5);
+  } finally { globalThis.fetch = previous; }
+
+  const { id } = await (await post(`${origin}/api/upload/start`, { version: 3, iv: encode(new Uint8Array(7)), size: CHUNK + 1, expiresIn: 3600, burnAfterRead: false, hasPassword: false, readTokenHash: (await createReadToken()).readTokenHash })).json();
+  const etags = [];
+  for (const [i, size] of [CHUNK, 1].entries()) etags.push((await (await post(`${origin}/api/upload/${id}/${i + 1}`, new ArrayBuffer(size))).json()).etag);
+  const ends = await Promise.allSettled(Array.from({ length: 6 }, () => post(`${origin}/api/upload/${id}/finish`, { etags })));
+  // Whoever comes too early is told to ask again.
+  assert.ok(ends.some(({ status }) => status === 'fulfilled'));
+  assert.ok(ends.every(({ status, reason }) => status === 'fulfilled' || reason.status === 503));
+  assert.equal((await post(`${origin}/api/upload/${id}/finish`, { etags })).status, 201);
+  assert.equal((await bucket.head(id)).size, CHUNK + 1);
+});
+
+test('sending a tiny last part again and again uses up the daily limit', async () => {
+  const used = () => db.prepare("SELECT bytes FROM usage WHERE kind = 'file'").first('bytes');
+  const { id } = await (await post(`${origin}/api/upload/start`, { version: 3, iv: encode(new Uint8Array(7)), size: CHUNK + 1, expiresIn: 3600, burnAfterRead: false, hasPassword: false, readTokenHash: (await createReadToken()).readTokenHash })).json();
+  const before = await used();
+  for (let i = 0; i < 3; i++) await post(`${origin}/api/upload/${id}/2`, new ArrayBuffer(1));
+  assert.equal(await used() - before, 3_000_000);
 });
 
 test('pages from before this release can still upload in one piece', async () => {
@@ -226,7 +265,10 @@ test('a requested secret reaches only the person who asked', async () => {
   const { fragment } = await createPaste({ text: 'the password', expiresIn: 3600, maxReads: 1 }, { origin });
   const answer = await sealAnswer(ask.publicKey, fragment.slice(1));
   for (const invalid of [undefined, '', 'x', '!'.repeat(100), encode(new Uint8Array(513))]) await fails(post(`${origin}/api/request/${id}/answer`, { answer: invalid }), 400);
-  assert.equal((await post(`${origin}/api/request/${id}/answer`, { answer })).status, 201);
+  // The same answer can arrive twice if a connection broke.
+  for (let i = 0; i < 2; i++) assert.equal((await post(`${origin}/api/request/${id}/answer`, { answer })).status, 201);
+  // It stays for as long as any message can exist, even though the request was open for only one day.
+  assert.ok((await read(box.readToken)).expiresAt > Date.now() + 29.9 * DAY);
   // The first answer stays, and only the read token gives access to it.
   await fails(post(`${origin}/api/request/${id}/answer`, { answer: await sealAnswer(ask.publicKey, 'another one') }), 409, /already/);
   assert.equal((await status()).answered, true);

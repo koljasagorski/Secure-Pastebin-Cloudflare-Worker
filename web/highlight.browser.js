@@ -38,10 +38,12 @@ const WORDS = [
   ['', new RegExp(WORD)],
 ];
 
-// A slash after one of these starts a regular expression. After a word or a bracket it is a division.
+// A slash after one of these starts a regular expression. After any other word or a bracket it is a division.
 const REGEXP = ['', /(?:=[>~]|[=(,:[!&|?])\s*(?=\/(?![/*]))/, 'regexp'];
 const SCRIPT = [
   LINE, BLOCK, DOUBLE, SINGLE, REGEXP,
+  ['keyword', /(?:return|typeof|case|void|yield|await|throw|delete|in|of|else|do)\b(?=[ \t]*\/(?![/*]))/, 'regexp'],
+  ['', /^[ \t]*(?=\/[^\s/*])/, 'regexp'], // A division that goes on in the next line has a space after the slash.
   ['string', /`/, 'template'],
   ['', /\{/, ROOT],
   ['', /\}/, POP],

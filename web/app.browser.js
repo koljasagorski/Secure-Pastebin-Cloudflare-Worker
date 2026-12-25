@@ -1,5 +1,5 @@
 import { decrypt, decryptFiles, checkFiles, authProof, createPassphrase, forgetPassword, parseFragment, readMessage, textLimit } from '/crypto.browser.js';
-import { ApiError, createPaste, fetchPaste, post } from '/client.browser.js';
+import { ApiError, createPaste, fetchPaste, post, retry } from '/client.browser.js';
 import { createRequestKeys, sealAnswer, openAnswer, askFragment, boxFragment, parseRequest } from '/request.browser.js';
 import { renderMarkdown, format } from '/markdown.browser.js';
 import { renderQr } from '/qr.browser.js';
@@ -10,6 +10,7 @@ const fields = ['content', 'passwordInput', 'decryptPassword', 'shareUrl', 'shor
 let link = null;
 let pendingData = null;
 let selectedFiles = [];
+let textTime = null; // The lifetime chosen for a text, while files that cannot have it are selected.
 let suggested = '';
 let previewing = false;
 let openedFiles = [];
@@ -18,6 +19,8 @@ let answering = null; // The request that the next message answers.
 let box = null; // The own request that this page is waiting for.
 let boxTimer;
 let replying = false;
+const TITLE = document.title;
+const START = [[...$('pageTitle').childNodes], $('pageDescription').textContent];
 
 function setView(view, title, description) {
   // The message stays visible above its reply. A one-time message could not be opened again.
@@ -29,7 +32,10 @@ function showError(message, recover = false) {
   $('errorDisplay').hidden = false;
   $('errorMessage').textContent = message;
   $('recoveryLink').hidden = !recover;
+  // The button that led here can be far below, for example under a long message.
+  $('errorDisplay').scrollIntoView({ block: 'nearest' });
 }
+const sentence = text => text.replace(/[.\s]*$/, '.');
 function clearError() {
   $('errorDisplay').hidden = true;
   $('recoveryLink').hidden = true;
@@ -65,11 +71,24 @@ function fileRow(name, size, action, onClick) {
 }
 function updateFileMode() {
   const file = selectedFiles.length > 0;
+  // Files are kept for 1 hour to 2 days. The lifetime of the text comes back when they are removed.
+  const time = $('expiresIn');
+  for (const option of time.querySelectorAll('[data-text-only]')) option.hidden = option.disabled = file;
+  if (file && time.selectedOptions[0]?.disabled) {
+    textTime = time.value;
+    time.value = Number(textTime) < 3600 ? '3600' : '172800';
+  } else if (!file && textTime) {
+    time.value = textTime;
+    textTime = null;
+  }
+  const editing = document.activeElement === $('content');
   $('content').disabled = file;
+  // A disabled field loses the focus, and the keyboard would start again at the top of the page.
+  if (file && editing) $('fileInput').focus();
   $('clearFileBtn').hidden = !file;
   $('fileLabel').textContent = file ? 'Add more files' : 'Attach files instead';
   $('fileHint').textContent = file
-    ? `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} selected.${$('content').value.trim() ? ' The text above is not sent.' : ''}`
+    ? `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} selected.${$('content').value.trim() ? ' The text above is not sent.' : ''}${textTime ? ` Files are kept for 1 hour to 2 days, so they will be available for ${time.selectedOptions[0].textContent}.` : ''}`
     : 'Or drop or paste them here. Up to 1 GB, kept for at most 48 hours.';
   $('selectedFiles').hidden = !file;
   $('selectedFiles').replaceChildren(...selectedFiles.map(item => fileRow(item.name, item.size, 'Remove', () => {
@@ -78,9 +97,6 @@ function updateFileMode() {
     updateFileMode();
     $('fileInput').focus();
   })));
-  // Files are kept for at most 48 hours.
-  for (const option of document.querySelectorAll('#expiresIn [data-text-only]')) option.hidden = option.disabled = file;
-  if ($('expiresIn').selectedOptions[0]?.disabled) $('expiresIn').value = answering ? '172800' : '86400';
   updateEditor();
 }
 // An answer goes to the person who asked, who can open it once. It needs neither a password nor a link.
@@ -161,8 +177,13 @@ for (const button of document.querySelectorAll('[data-format]')) {
     updateSize();
   });
 }
-// A browser can restore the switch when the page is reloaded.
+// A browser can restore the switches when the page is reloaded.
 updateEditor();
+$('passwordWrapper').hidden = !$('enablePassword').checked;
+$('expiresIn').addEventListener('change', () => {
+  textTime = null;
+  updateFileMode();
+});
 // Each selection adds to the list. Matching names and dates do not prove that two files are the same, so both stay.
 function addFiles(added) {
   clearError();
@@ -249,20 +270,31 @@ $('createView').addEventListener('submit', async event => {
     text: $('content').value, markdown: $('markdown').checked, files, password, maxReads,
     expiresIn: Number($('expiresIn').value), short: password !== null && $('enableShort').checked,
   };
-  $('createFields').disabled = true;
+  // Status 0 is never tried again.
+  const checkView = () => { if (currentVersion !== viewVersion) throw new ApiError('Cancelled', 0); };
+  $('createFields').disabled = $('requestBtn').disabled = true;
   $('createView').setAttribute('aria-busy', 'true');
   $('btnText').textContent = 'Encrypting…';
   try {
     const result = await createPaste(paste, {
-      send: sendBytes,
+      // Another link can be opened during an upload. The rest of it is then not sent.
+      send: (...part) => {
+        checkView();
+        return sendBytes(...part);
+      },
       onSend: () => {
-        if (currentVersion !== viewVersion) throw new Error('Cancelled');
+        checkView();
         $('btnText').textContent = request ? 'Sending…' : 'Creating link…';
       },
       onProgress: fraction => { if (currentVersion === viewVersion) $('btnText').textContent = `Uploading… ${Math.round(fraction * 100)}%`; },
     });
-    if (request) await post(`/api/request/${request.id}/answer`, { answer: await sealAnswer(request.publicKey, result.fragment.slice(1)) });
-    if (currentVersion !== viewVersion) return;
+    checkView();
+    if (request) {
+      // The time is part of the encrypted answer, because the server does not know which message belongs to it.
+      const answer = await sealAnswer(request.publicKey, `${result.expiresAt}:${result.fragment.slice(1)}`);
+      await retry(() => post(`/api/request/${request.id}/answer`, { answer }));
+      checkView();
+    }
     $('content').value = '';
     $('passwordInput').value = '';
     $('enableShort').checked = false;
@@ -278,6 +310,7 @@ $('createView').addEventListener('submit', async event => {
       return;
     }
     hideQr();
+    $('copyStatus').textContent = '';
     $('shortBox').hidden = !result.shortCode;
     $('shortUrl').value = result.shortCode ? `${location.origin}/${result.shortCode}` : '';
     $('shareUrl').value = `${location.origin}/${result.fragment}`;
@@ -292,12 +325,18 @@ $('createView').addEventListener('submit', async event => {
     $('resultTitle').focus();
   } catch (error) { if (currentVersion === viewVersion) showError(error.message); }
   finally {
-    forgetPassword();
-    $('createFields').disabled = false;
-    $('createView').setAttribute('aria-busy', 'false');
-    updateSettings();
+    // Otherwise reset() has already prepared the form for something else.
+    if (currentVersion === viewVersion) {
+      forgetPassword();
+      releaseForm();
+    }
   }
 });
+function releaseForm() {
+  $('createFields').disabled = $('requestBtn').disabled = false;
+  $('createView').setAttribute('aria-busy', 'false');
+  updateSettings();
+}
 
 // A one-time message cannot be opened again. If formatting ever fails, its text is shown as it is.
 function showFormatted(text) {
@@ -351,6 +390,7 @@ async function reveal(password = null) {
 async function openLink(button) {
   const currentLink = link;
   const panel = button.closest('section');
+  const label = button.textContent;
   button.disabled = true;
   button.textContent = 'Opening…';
   panel.setAttribute('aria-busy', 'true');
@@ -379,8 +419,13 @@ async function openLink(button) {
     } else { await reveal(); }
   } catch (error) {
     if (link !== currentLink) return;
-    showError(`${error.message}. If this was a one-time message, ask the sender for a new link.`, true);
-    button.textContent = 'Unable to open';
+    // As long as nothing has arrived, the same link can be tried again. Only "not found" is final.
+    const again = !pendingData && error.status !== 404;
+    showError(error.status === 429 ? error.message : again
+      ? `${sentence(error.message)} Try again. If that does not help and this was a one-time message, ask the sender for a new link.`
+      : `${sentence(error.message)} If this was a one-time message, ask the sender for a new link.`, !again);
+    button.disabled = !again;
+    button.textContent = again ? label : 'Unable to open';
   } finally { panel.setAttribute('aria-busy', 'false'); }
 }
 $('openBtn').addEventListener('click', () => {
@@ -413,7 +458,7 @@ $('unlockForm').addEventListener('submit', async event => {
   } catch (error) {
     if (link !== currentLink) return;
     // Too many requests or a lost connection say nothing about the password.
-    $('passwordError').textContent = error.name !== 'OperationError' && error.status !== 404 ? `${error.message}.`
+    $('passwordError').textContent = error.name !== 'OperationError' && error.status !== 404 ? sentence(error.message)
       : currentLink.short && pendingData?.locked
       ? 'That password didn’t unlock the message, or it is no longer available. Short links stop working after ten wrong passwords. Ask the sender for the full link if you are sure the password is right.'
       : 'That password didn’t unlock the message. Check with the sender and try again in this tab.';
@@ -429,6 +474,12 @@ $('unlockForm').addEventListener('submit', async event => {
 });
 
 $('replyBtn').addEventListener('click', () => {
+  // A draft from before the message was opened does not belong into the reply.
+  selectedFiles = [];
+  previewing = false;
+  $('content').value = $('passwordInput').value = '';
+  showSuggestion('');
+  updateFileMode();
   replying = true;
   $('replyBtn').hidden = $('newBtn').hidden = true;
   updateSettings();
@@ -441,6 +492,13 @@ $('requestBtn').addEventListener('click', () => {
   clearError();
   setView('requestView', 'Ask for a secret.', 'Someone gives you a password or a file, and only you can read it.');
   $('requestTitle').focus();
+});
+$('requestBackBtn').addEventListener('click', () => {
+  clearError();
+  setView('createView');
+  $('pageTitle').replaceChildren(...START[0]);
+  $('pageDescription').textContent = START[1];
+  $('requestBtn').focus();
 });
 $('requestForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -468,7 +526,7 @@ function openBox(request) {
   $('openAnswerBtn').disabled = false;
   $('openAnswerBtn').textContent = 'Open the answer ↗';
   $('inboxTitle').textContent = 'Waiting for an answer.';
-  $('inboxStatus').textContent = 'This page looks for an answer every 15 seconds.';
+  $('inboxStatus').textContent = 'This page keeps looking for an answer.';
   $('requestExpiry').textContent = '';
   setView('inboxView', 'Your request.', 'Only you can read the answer.');
   checkBox();
@@ -478,7 +536,14 @@ function closeBox() {
   box = null;
   document.title = TITLE;
 }
-const TITLE = document.title;
+// Returns the link of the message in an answer, and when that message expires.
+async function unsealAnswer(request, answer) {
+  const [, expiresAt, fragment] = /^(\d{13}):(.+)$/.exec(await openAnswer(request.privateKey, answer)) ?? [];
+  const inner = parseFragment(fragment ?? '');
+  // An answer never needs a password. One that asks for it could be an attempt to get to know a password.
+  if (inner.hasPassword || !inner.readToken) throw new Error('This is not a valid answer');
+  return { inner, expiresAt: Number(expiresAt) };
+}
 // Looking for an answer does not open it, so this can happen without a click.
 async function checkBox() {
   clearTimeout(boxTimer);
@@ -487,14 +552,18 @@ async function checkBox() {
   try {
     const { answer, expiresAt } = await (await post(`/api/request/${current.id}/read`, { readToken: current.readToken })).json();
     if (box !== current) return;
-    $('requestExpiry').textContent = formatDate(expiresAt);
     if (answer) {
+      // The message can expire much earlier than the request. If the answer cannot be read, opening it says why.
+      const until = await unsealAnswer(current, answer).then(opened => formatDate(opened.expiresAt), () => '');
+      if (box !== current) return;
+      $('requestExpiry').textContent = until;
       $('inboxTitle').textContent = 'There is an answer.';
-      $('inboxStatus').textContent = 'It can be opened only once. Open it when you are ready to save it.';
+      $('inboxStatus').textContent = `It can be opened only once${until && `, until ${until}`}. Open it when you are ready to save it.`;
       $('openAnswerBtn').hidden = false;
       document.title = 'Answer received. Paste.';
       return;
     }
+    $('requestExpiry').textContent = formatDate(expiresAt);
   } catch (error) {
     if (box !== current) return;
     if (error.status === 404) {
@@ -503,7 +572,7 @@ async function checkBox() {
       return;
     }
   }
-  if (!document.hidden) boxTimer = setTimeout(checkBox, 15_000);
+  boxTimer = setTimeout(checkBox, document.hidden ? 60_000 : 15_000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBox(); });
 $('openAnswerBtn').addEventListener('click', async () => {
@@ -513,9 +582,7 @@ $('openAnswerBtn').addEventListener('click', async () => {
   $('openAnswerBtn').disabled = true;
   try {
     const { answer } = await (await post(`/api/request/${current.id}/read`, { readToken: current.readToken })).json();
-    const inner = parseFragment(await openAnswer(current.privateKey, answer));
-    // An answer never needs a password. One that asks for it could be an attempt to get to know a password.
-    if (inner.hasPassword || !inner.readToken) throw new Error('This is not a valid answer');
+    const { inner } = await unsealAnswer(current, answer);
     if (box !== current) return;
     link = inner;
   } catch (error) {
@@ -629,9 +696,12 @@ function reset() {
   hideQr();
   selectedFiles = [];
   previewing = false;
+  textTime = null;
   updateFileMode();
-  updateSettings();
+  $('expiresIn').value = '86400';
+  releaseForm();
   clearMessage();
+  for (const id of ['copyStatus', 'requestCopyStatus', 'messageCopyStatus']) $(id).textContent = '';
 }
 
 function openFragment() {

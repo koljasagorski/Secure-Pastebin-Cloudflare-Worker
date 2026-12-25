@@ -5,7 +5,7 @@ This is a small, unaudited browser-encrypted paste service. Security fixes and t
 ## What the design protects
 
 - Message plaintext and passwords are encrypted/processed with Web Crypto on the client. The server receives an authenticated AES-256-GCM envelope, never the decryption key or password through application requests.
-- A database-only disclosure exposes ciphertext, metadata, and read-token hashes. It does not disclose the random decryption key or password salt from the fragment. Ciphertext length still reveals approximate message length.
+- A database-only disclosure exposes ciphertext, metadata, and read-token hashes. It does not disclose the random decryption key or password salt from the fragment. A short link is the exception: the database holds its password salt and a hash of the password proof, so whoever has the database can try to guess that password offline. Ciphertext length still reveals approximate message length.
 - Each new message requires an independent 256-bit read token. Only its SHA-256 digest is stored. Retrieval authorization and the deletion or counting of a retrieval occur in the same atomic database statement.
 - An ID copied from a request URL cannot by itself read or consume a newly created message. Missing/wrong tokens and nonexistent IDs get the same generic 404 response. The server does receive the read token on authorized retrieval; it is not an encryption secret.
 - Expiration is enforced before returning any message. A message is returned at most as often as its sender chose, also for concurrent requests.

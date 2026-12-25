@@ -9,7 +9,9 @@ const live = path => fetch(origin + path, { redirect: 'error', cache: 'no-store'
 async function describe(response) {
   const body = Buffer.from(await response.arrayBuffer());
   const hash = Buffer.from(await crypto.subtle.digest('SHA-256', body)).toString('hex');
-  return { hash, type: response.headers.get('content-type'), csp: response.headers.get('content-security-policy') };
+  // Refresh and Link could lead a browser to something else than this file. A correct website sends neither of them.
+  return { hash, status: response.status, type: response.headers.get('content-type'), csp: response.headers.get('content-security-policy'),
+    refresh: response.headers.get('refresh'), link: response.headers.get('link') };
 }
 
 async function run() {

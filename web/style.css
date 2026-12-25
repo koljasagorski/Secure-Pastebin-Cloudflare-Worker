@@ -22,6 +22,10 @@
   --button-hover: #3b5142;
   --error: #993b32;
   --error-bg: #f9eae6;
+  --code-string: #28663a;
+  --code-keyword: #87401a;
+  --code-number: #75520a;
+  --code-name: #2f5a86;
   --radius: 6px;
   --sans: 'DM Sans', 'Helvetica Neue', sans-serif;
   --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
@@ -34,6 +38,7 @@
     --accent: #b6ceb9; --accent-soft: #2e3a30;
     --button: #d3e4d0; --button-text: #203124; --button-hover: #e3efdf;
     --error: #f3a69b; --error-bg: #3b2926;
+    --code-string: #a3d3a8; --code-keyword: #efb48d; --code-number: #dfc47e; --code-name: #a0c4ea;
   }
 }
 :root[data-theme='dark'] {
@@ -43,6 +48,7 @@
   --accent: #b6ceb9; --accent-soft: #2e3a30;
   --button: #d3e4d0; --button-text: #203124; --button-hover: #e3efdf;
   --error: #f3a69b; --error-bg: #3b2926;
+  --code-string: #a3d3a8; --code-keyword: #efb48d; --code-number: #dfc47e; --code-name: #a0c4ea;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--text); font-family: var(--sans); font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
@@ -128,7 +134,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .footer-bottom p { line-height: 1.75; }
 .footer-bottom { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-top: 1px solid var(--line); padding-block: 14px 20px; }
 .footer a:hover { color: var(--text); text-decoration: underline; }
-.error-notice { border-left: 3px solid var(--error); background: var(--error-bg); padding: 15px 18px; margin-bottom: 24px; color: var(--error); font-size: 14px; }
+.error-notice { scroll-margin: 16px; border-left: 3px solid var(--error); background: var(--error-bg); padding: 15px 18px; margin-bottom: 24px; color: var(--error); font-size: 14px; }
 .file-row { margin-inline: 26px; padding-block: 14px 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
 .file-button { border: 1px solid var(--control-line); border-radius: var(--radius); padding: 9px 14px; cursor: pointer; color: var(--text); }
 .file-button:hover { background: var(--accent-soft); }
@@ -162,6 +168,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .body-copy { color: var(--muted); margin-top: 12px; max-width: 46ch; line-height: 1.7; font-size: 14px; }
 .share-field { display: flex; align-items: stretch; gap: 10px; margin-top: 28px; }
 .share-field input { min-width: 0; flex: 1; width: 100%; border: 1px solid var(--control-line); border-radius: var(--radius); padding: 13px; background: var(--page); color: var(--text); font-family: var(--mono); font-size: 12px; }
+#requestForm { display: flex; flex-direction: column; align-items: flex-start; }
+#requestBackBtn { margin-top: 8px; }
 .qr-button { color: var(--accent); }
 /* Scanners need dark modules on a light ground, so the code stays black on white in dark mode too. */
 .qr svg { display: block; width: min(232px, 100%); height: auto; background: #fff; border-radius: var(--radius); }
@@ -205,6 +213,12 @@ input.reader-password { max-width: 360px; display: block; }
 .markdown code { font-family: var(--mono); font-size: .9em; white-space: pre-wrap; background: var(--accent-soft); border-radius: 3px; padding: 2px 5px; }
 .markdown pre { background: var(--page); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; white-space: pre-wrap; }
 .markdown pre code { background: none; padding: 0; }
+.hl-comment { color: var(--muted); }
+.hl-string, .hl-added { color: var(--code-string); }
+.hl-keyword { color: var(--code-keyword); }
+.hl-number { color: var(--code-number); }
+.hl-name { color: var(--code-name); }
+.hl-removed { color: var(--error); }
 .markdown a { color: var(--accent); }
 .markdown hr { border: 0; border-top: 1px solid var(--line); margin-block: 24px; }
 .link-target { color: var(--muted); font-size: .87em; }

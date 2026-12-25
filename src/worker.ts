@@ -21,8 +21,9 @@ const MAX_REQUEST = 100_000_000; // Workers request body limit on Free/Pro.
 const PART_SIZE = 8 * 1024 * 1024; // One encrypted chunk. R2 needs parts of equal size, at least 5 MiB.
 const MAX_UPLOAD = 1_000_000_000;
 const UPLOAD_TIME = 6 * 3600_000; // An upload in parts that takes longer is discarded.
+const REPEAT_TIME = 10 * 60_000; // How long the end of an upload can be repeated if its answer got lost.
 const DOWNLOAD_TIME = 2 * 3600_000; // After this time a download counts as finished, even if its end was never recorded.
-const MIN_CHARGE = 1_000_000; // Every upload counts as at least this much, so the daily limit also bounds billed R2 operations.
+const MIN_CHARGE = 1_000_000; // Every upload and every part counts as at least this much, so the daily limit also bounds billed R2 operations.
 const MAX_META = 2048;
 const MAX_READS = 100;
 const MAX_ATTEMPTS = 10; // Wrong passwords before a short link stops working.
@@ -278,40 +279,73 @@ async function discardUpload(env: Env, id: string, uploadId: string) {
 }
 
 async function uploadPart(request: Request, env: Env, _ctx: ExecutionContext, id: string, part: string) {
-  const row = await env.DB.prepare('SELECT upload_id, size FROM uploads WHERE id = ? AND created > ?')
+  const row = await env.DB.prepare('SELECT upload_id, size FROM uploads WHERE id = ? AND finishing = 0 AND created > ?')
     .bind(id, Date.now() - UPLOAD_TIME).first<{ upload_id: string; size: number }>();
   if (!row) throw new HttpError(404, EXPIRED_UPLOAD);
   const number = Number(part);
   const count = Math.ceil(row.size / PART_SIZE);
   const length = number < count ? PART_SIZE : row.size - (count - 1) * PART_SIZE;
   if (number > count || Number(request.headers.get('content-length')) !== length || !request.body) throw new HttpError(400, 'Invalid part');
-  await checkRoom(env, length);
+  // The last part can be tiny, and a part can be sent again any number of times.
+  const cost = Math.max(length, MIN_CHARGE);
+  await checkRoom(env, cost);
   const { etag } = await env.FILES.resumeMultipartUpload(id, row.upload_id).uploadPart(number, request.body);
-  try { await charge(env, 'file', length); } catch (error) {
+  try { await charge(env, 'file', cost); } catch (error) {
     if (error instanceof HttpError) await discardUpload(env, id, row.upload_id);
     throw error;
   }
   return json({ etag });
 }
 
-async function finishUpload(request: Request, env: Env, _ctx: ExecutionContext, id: string) {
+type Upload = { upload_id: string; size: number; iv: string; options: string };
+
+async function finishUpload(request: Request, env: Env, ctx: ExecutionContext, id: string) {
   const body = await readBody(request, 32 * 1024);
   if (!object(body) || !Array.isArray(body.etags) || !body.etags.every(etag => typeof etag === 'string')) throw new HttpError(400, 'Invalid request');
-  // The row is deleted first, so an upload can be finished only once.
-  const row = await env.DB.prepare('DELETE FROM uploads WHERE id = ? AND created > ? RETURNING upload_id, size, iv, options')
-    .bind(id, Date.now() - UPLOAD_TIME).first<{ upload_id: string; size: number; iv: string; options: string }>();
-  if (!row) throw new HttpError(404, EXPIRED_UPLOAD);
+  const row = await env.DB.prepare('UPDATE uploads SET finishing = 1 WHERE id = ?1 AND finishing = 0 AND created > ?2 AND NOT EXISTS (SELECT 1 FROM pastes WHERE id = ?1) RETURNING upload_id, size, iv, options')
+    .bind(id, Date.now() - UPLOAD_TIME).first<Upload>();
+  if (!row) return repeatedFinish(env, id);
+  const work = completeUpload(env, id, row, body.etags);
+  // Up to 1 GB has arrived, so a connection that breaks now must not stop this.
+  ctx.waitUntil(work.catch(() => undefined));
+  return json(await work, 201);
+}
+
+async function completeUpload(env: Env, id: string, row: Upload, etags: string[]) {
   try {
-    if (body.etags.length !== Math.ceil(row.size / PART_SIZE)) throw new HttpError(400, 'Incomplete upload');
+    if (etags.length !== Math.ceil(row.size / PART_SIZE)) throw new HttpError(400, 'Incomplete upload');
     const stored = await env.FILES.resumeMultipartUpload(id, row.upload_id)
-      .complete(body.etags.map((etag: string, index) => ({ partNumber: index + 1, etag })));
+      .complete(etags.map((etag, index) => ({ partNumber: index + 1, etag })))
+      .catch(async error => {
+        // An earlier attempt may have got this far.
+        const file = await env.FILES.head(id);
+        if (!file) throw error;
+        return file;
+      });
     if (stored.size !== row.size) throw new HttpError(400, 'Incomplete upload');
-    return json(await insert(env, id, 'file', { version: 3, iv: row.iv }, JSON.parse(row.options)), 201);
+    const result = await insert(env, id, 'file', { version: 3, iv: row.iv }, JSON.parse(row.options));
+    // If this fails, the cleanup removes the row later.
+    await env.DB.prepare('DELETE FROM uploads WHERE id = ?').bind(id).run().catch(() => undefined);
+    return result;
   } catch (error) {
-    await discardUpload(env, id, row.upload_id);
-    await env.FILES.delete(id).catch(() => undefined);
+    // Only a wrong request is final. Everything else can work when the browser asks again.
+    if (error instanceof HttpError && error.status === 400) {
+      await discardUpload(env, id, row.upload_id);
+      await env.FILES.delete(id).catch(() => undefined);
+    } else { await env.DB.prepare('UPDATE uploads SET finishing = 0 WHERE id = ?').bind(id).run(); }
     throw error;
   }
+}
+
+// The answer to an earlier attempt can get lost on its way, and the browser then asks again.
+async function repeatedFinish(env: Env, id: string) {
+  const [pastes, uploads] = await env.DB.batch<{ expires_at: number; short_code: string | null }>([
+    env.DB.prepare('SELECT expires_at, short_code FROM pastes WHERE id = ? AND created > ?').bind(id, Date.now() - REPEAT_TIME),
+    env.DB.prepare('SELECT 1 FROM uploads WHERE id = ? AND finishing = 1').bind(id),
+  ]);
+  const paste = pastes.results[0];
+  if (paste) return json({ id, expiresAt: paste.expires_at, ...(paste.short_code ? { shortCode: paste.short_code } : {}) }, 201);
+  throw uploads.results.length ? new HttpError(503, 'The upload is still being finished. Try again') : new HttpError(404, EXPIRED_UPLOAD);
 }
 
 const COLUMNS = 'id, kind, salt, failed_attempts, encrypted_data, created, expires_at, burn_after_read, has_password, reads_left';
@@ -424,9 +458,11 @@ async function requestStatus(_request: Request, env: Env, _ctx: ExecutionContext
 async function answerRequest(request: Request, env: Env, _ctx: ExecutionContext, id: string) {
   const body = await readBody(request, 1024);
   if (!object(body) || !base64Bytes(body.answer, 61, 512)) throw new HttpError(400, 'Invalid answer');
-  // The first answer stays. Nobody can replace it.
-  const row = await env.DB.prepare('UPDATE requests SET answer = ? WHERE id = ? AND answer IS NULL AND expires_at > ? RETURNING id')
-    .bind(body.answer, id, Date.now()).first();
+  // The first answer stays. Nobody can replace it, but the same one can arrive twice if a connection broke.
+  // It can be read for as long as any message can exist, also if the request would have expired before.
+  const now = Date.now();
+  const row = await env.DB.prepare('UPDATE requests SET answer = ?1, expires_at = MAX(expires_at, ?2) WHERE id = ?3 AND (answer IS NULL OR answer = ?1) AND expires_at > ?4 RETURNING id')
+    .bind(body.answer, now + Math.max(...TTL) * 1000, id, now).first();
   return row ? json({ answered: true }, 201) : json({ error: 'This request has already been answered or has expired' }, 409);
 }
 

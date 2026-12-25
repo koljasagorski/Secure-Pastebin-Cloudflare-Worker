@@ -59,7 +59,7 @@ export async function fetchPaste(url, body, onProgress = () => {}) {
 // `send` posts bytes and reports how many of them have been sent. The page uses its own, because fetch cannot tell.
 const sendBytes = async (url, bytes, headers) => (await post(url, bytes, headers)).json();
 
-async function retry(action) {
+export async function retry(action) {
   for (let attempt = 1; ; attempt++) {
     try { return await action(); } catch (error) {
       // Only a lost connection, a server error, or too many requests can go away by themselves.
@@ -99,7 +99,7 @@ async function upload(sealed, options, { origin, onProgress, send }) {
       throw error;
     }
   }));
-  return (await post(`${origin}/api/upload/${id}/finish`, { etags })).json();
+  return retry(async () => (await post(`${origin}/api/upload/${id}/finish`, { etags })).json());
 }
 
 // Encrypts a text or a list of files and stores it. Returns what is needed to show the link.

@@ -72,7 +72,7 @@
             <div class="file-row">
               <input id="fileInput" class="sr-only" type="file" multiple aria-describedby="fileHint">
               <label id="fileLabel" for="fileInput" class="file-button">Attach files instead</label>
-              <span id="fileHint" class="file-hint">Or drop or paste them here. Up to 1 GB, kept for at most 48 hours.</span>
+              <span id="fileHint" class="file-hint" role="status">Or drop or paste them here. Up to 1 GB, kept for at most 48 hours.</span>
               <button id="clearFileBtn" class="text-button" type="button" hidden>Remove all</button>
             </div>
             <ul id="selectedFiles" class="file-list" aria-label="Selected files" hidden></ul>
@@ -146,6 +146,7 @@
             <option value="2592000">30 days</option>
           </select>
           <button id="requestCreateBtn" class="button primary-button" type="submit"><span id="requestBtnText">Create request</span><span aria-hidden="true">↗</span></button>
+          <button id="requestBackBtn" class="text-button" type="button">Back to your message</button>
         </form>
         <aside class="reader-note">
           <h3>How it works</h3>

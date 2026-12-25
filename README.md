@@ -26,12 +26,12 @@ The interface focuses on writing and sharing: a large editor, a compact settings
 
 ### Asking for a secret
 
-**Ask for a secret** turns the direction around: someone else gives you a password or a file. You get two links. The first (`#ask1:…`) goes to the other person, who can answer once without an account or a password of their own. The second (`#box1:…`) stays with you and opens the answer. The page looks for an answer while it is open, and you can come back later with the second link.
+**Ask for a secret** turns the direction around: someone else gives you a password or a file. You get two links. The first (`#ask1:…`) goes to the other person, who can answer once without an account or a password of their own. The second (`#box1:…`) stays with you and opens the answer. The page looks for an answer while it is open (every 15 seconds, or once a minute in the background), and you can come back later with the second link.
 
 - Your browser creates an X25519 key pair. The first link contains the public key, the second one the private key and a read token. All of that is in the part after `#`, so the server knows none of it.
 - The answer is an ordinary one-time message. Its link is encrypted for your public key (X25519, HKDF-SHA-256, AES-256-GCM) and stored with the request.
 - **The first answer stays.** Nobody can replace it, but anyone who has the first link can be the one who answers. Send it only to the person you are asking, and do not assume an answer comes from them just because it arrived.
-- A request is open for 1 hour, 1 day, 1 week, or 30 days. An answer has its own expiration, one week for text and two days for files unless the other person changes it.
+- A request is open for 1 hour, 1 day, 1 week, or 30 days. An answer has its own expiration, one week for text and two days for files unless the other person changes it. It can be opened until then, even if the request itself would have ended before. Your page shows that time as soon as the answer is there.
 
 ### Command line
 
@@ -45,7 +45,7 @@ node spaste.mjs --passphrase --short report.pdf photo.jpg
 node spaste.mjs get 'https://p.sgr.ski/#v3:…'
 ```
 
-Only links are written to standard output, everything else to standard error, so it works in scripts. `--password` asks in the terminal or takes `SPASTE_PASSWORD`. `--server` or `SPASTE_SERVER` selects another installation. `--help` lists all options. Received files never overwrite existing ones. A link given as an argument can end up in the shell history; `spaste get -` reads it from standard input instead. The page lists the hash of this file under [/verify](https://p.sgr.ski/verify), and `cli/spaste.js` runs directly from a checkout after `npm ci`.
+Only links are written to standard output, everything else to standard error, so it works in scripts. `--password` asks in the terminal or takes `SPASTE_PASSWORD`. `--server` or `SPASTE_SERVER` selects another installation. `--help` lists all options. Received files never overwrite existing ones. A password is asked for before the message is retrieved. A link given as an argument can end up in the shell history; `spaste get -` reads it from standard input instead. The page lists the hash of this file under [/verify](https://p.sgr.ski/verify), and `cli/spaste.js` runs directly from a checkout after `npm ci`.
 
 ### Markdown
 
@@ -102,7 +102,7 @@ AES-GCM already provides authenticated encryption. The password KDF is Argon2id,
 ## Handover notes
 
 - Bindings: D1 `DB`, R2 bucket `FILES` = `secure-pastebin-files` (EU, lifecycle rule `expire-after-2d`), three rate limiters. Migrations `0003`/`0004` add `kind`, `salt`, `short_code`, `auth_hash`; `0005` adds the `server_secrets` table; `0006` adds `failed_attempts` and `kdf`; `0007` adds `reads_left` and the tables `usage`, `uploads`, `downloads`, and `requests`.
-- **Daily limits:** `DAILY_UPLOAD_MB` (20,000) and `DAILY_TEXT_MB` (100) in `wrangler.jsonc` limit what everybody together can upload per UTC day. Files are kept for at most two days, so about 40 to 60 GB can be stored at once. Every upload counts as at least 1 MB, which also bounds the number of billed R2 operations. Beyond the limit, new messages are refused with status 507 until the next day; reading still works. The trade-off: someone can use up the limit on purpose and block new messages for that day. Raise or lower the numbers and deploy to change them.
+- **Daily limits:** `DAILY_UPLOAD_MB` (20,000) and `DAILY_TEXT_MB` (100) in `wrangler.jsonc` limit what everybody together can upload per UTC day. Files are kept for at most two days, so about 40 to 60 GB can be stored at once. Every upload and every part of one counts as at least 1 MB, which also bounds the number of billed R2 operations. Beyond the limit, new messages are refused with status 507 until the next day; reading still works. The trade-off: someone can use up the limit on purpose and block new messages for that day. Raise or lower the numbers and deploy to change them.
 - Messages: `POST /api/create` (text), `POST /api/read/:id` (read token), `POST /api/short/:code` (empty body: salt and derivation method, `{proof}`: message). Short URLs `/<6 chars>` serve the same HTML.
 - Files: `POST /api/upload` takes files that fit into one chunk (raw ciphertext, options in the `X-Paste-Meta` header). Larger ones use `POST /api/upload/start`, one `POST /api/upload/:id/:part` per chunk, and `POST /api/upload/:id/finish`. Each chunk is one part of an R2 multipart upload, so no request comes near the Workers body limit of 100 MB.
 - Requests: `POST /api/request` (create), `/api/request/:id` (whether it has been answered), `/api/request/:id/answer`, and `/api/request/:id/read` (read token).
@@ -154,8 +154,15 @@ For a manual deployment, authenticate with `npx wrangler login` (or provide a sc
 ### Deploying your own fork
 
 1. Fork this repository and install dependencies with `npm ci`.
-2. Run `npx wrangler login` and `npx wrangler d1 create secure-pastebin`.
-3. Replace `account_id`, the D1 `database_id`/name, Worker name, and custom-domain route in `wrangler.jsonc`. Use a domain in an active Cloudflare zone. Alternatively remove `routes` and enable `workers_dev`.
+2. Run `npx wrangler login` and create the database, the bucket for files, and the rule that deletes old files:
+
+   ```sh
+   npx wrangler d1 create secure-pastebin
+   npx wrangler r2 bucket create secure-pastebin-files --jurisdiction eu
+   npx wrangler r2 bucket lifecycle add secure-pastebin-files expire-after-2d --expire-days 2 --jurisdiction eu
+   ```
+
+3. Replace `account_id`, the D1 `database_id`/name, Worker name, bucket name, and custom-domain route in `wrangler.jsonc`. Use a domain in an active Cloudflare zone. Alternatively remove `routes` and enable `workers_dev`.
 4. Run `npm run types`, `npm run check`, and `npm run deploy`.
 5. Connect your fork through Workers Builds using the settings above and a deployment credential with the required permissions.
 

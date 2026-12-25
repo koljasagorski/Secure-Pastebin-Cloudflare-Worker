@@ -161,6 +161,8 @@ test('file links from before the chunked format still open; inconsistent sizes a
   assert.deepEqual(await contents(await decryptFiles(...await seal({ files: [{ name: 'a', type: '', size: 1 }, { name: 'b', type: '', size: 2 }] }, 'abc'))), [['a', '', 'a'], ['b', '', 'bc']]);
   for (const size of [2, 4, -1, '3']) await assert.rejects(decryptFiles(...await seal({ files: [{ name: 'x', type: '', size }] }, 'abc')), /Invalid file/);
   await assert.rejects(decryptFiles(...await seal({ files: [] }, '')), /Invalid file/);
+  // One byte for the length allows only short metadata here.
+  await assert.rejects(decryptFiles(...await seal({ files: Array(101).fill(0) }, '')), /Invalid file/);
 });
 
 test('Argon2id matches the reference and RFC 9106 test vectors', async () => {

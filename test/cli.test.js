@@ -22,7 +22,8 @@ after(async () => {
 function run(args, { input = '', password } = {}) {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [resolve('web/spaste.browser.js'), ...args], {
-      cwd: folder, env: { ...process.env, SPASTE_SERVER: server, SPASTE_PASSWORD: password ?? '' },
+      // Without a terminal of its own. The tool would otherwise ask for a password there, and the test would wait.
+      cwd: folder, detached: true, env: { ...process.env, SPASTE_SERVER: server, SPASTE_PASSWORD: password ?? '' },
     });
     let out = '';
     let err = '';
@@ -35,7 +36,7 @@ function run(args, { input = '', password } = {}) {
 }
 
 test('text goes in and comes out unchanged, and only the link is on standard output', async () => {
-  const text = '  first line\n\tümläut 👋\n\n';
+  const text = '\ufeff  first line\n\tümläut 👋\n\n';
   const sent = await run(['--reads', '1', '--expires', '5m'], { input: text });
   assert.equal(sent.code, 0, sent.err);
   assert.match(sent.out, new RegExp(`^${server}/#v3:[a-f0-9]{32}:[\\w-]{43}:[\\w-]{43}\n$`));
@@ -69,6 +70,25 @@ test('names from a stranger cannot leave the folder, hide a file, or control the
   assert.equal(got.code, 0, got.err);
   assert.deepEqual((await readdir(join(folder, 'safe'))).sort(), ['_', '__.._outside', '_bashrc', '_etc_passwd', 'a_b', 'x_txt.exe'].sort());
   assert.ok(!got.err.includes('\u202e'));
+});
+
+test('names that a file system does not accept are changed instead of losing the file', async () => {
+  const long = '\u00e4'.repeat(200);
+  const { fragment } = await createPaste({ files: [`${long}.txt`, `${long}.txt`, 'con.txt', 'NUL', 'end. . '].map(name => new File(['x'], name)), expiresIn: 3600 }, { origin: server });
+  const got = await run(['get', '-o', 'odd', `${server}/${fragment}`]);
+  assert.equal(got.code, 0, got.err);
+  const names = await readdir(join(folder, 'odd'));
+  assert.deepEqual(names.sort(), ['_NUL', '_con.txt', 'end', `${'\u00e4'.repeat(123)} (2).txt`, `${'\u00e4'.repeat(125)}.txt`].sort());
+  assert.ok(names.every(name => Buffer.byteLength(name) <= 255));
+});
+
+test('a password is needed before a one-time message is retrieved', async () => {
+  const sent = await run(['--password', '--reads', '1'], { input: 'once', password: 'long enough password' });
+  assert.equal(sent.code, 0, sent.err);
+  const refused = await run(['get', sent.out.trim()]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /no terminal/);
+  assert.equal((await run(['get', sent.out.trim()], { password: 'long enough password' })).out, 'once');
 });
 
 test('a passphrase also gives a short link, and wrong passwords fail', async () => {
