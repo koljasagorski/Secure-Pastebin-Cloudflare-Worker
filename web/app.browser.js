@@ -116,9 +116,8 @@ function uploadFiles(ciphertext, meta, onProgress) {
 
 $('content').addEventListener('input', updateSize);
 $('fileInput').addEventListener('change', () => {
-  // Each selection adds to the list. Picking the same file twice keeps one copy.
-  const same = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
-  const added = [...$('fileInput').files].filter(file => !selectedFiles.some(other => same(file, other)));
+  // Each selection adds to the list. Matching names and dates do not prove that two files are the same, so both stay.
+  const added = [...$('fileInput').files];
   $('fileInput').value = '';
   clearError();
   if (!added.length) return;
