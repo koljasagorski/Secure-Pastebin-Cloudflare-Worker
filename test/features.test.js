@@ -78,16 +78,25 @@ test('the last download does not delete a file that someone else is still downlo
   const content = bytes(6_000_000);
   const { link, open } = await create({ files: [new File([content], 'a.bin')], maxReads: 2 });
   const slow = await post(`${origin}/api/read/${link.id}`, { readToken: link.readToken });
+  // Begin to read. Miniflare cancels a response that nobody reads as soon as Node.js collects garbage.
+  const reader = slow.body.getReader();
+  const parts = [(await reader.read()).value];
+  // The buffers of the network can take the rest at once, which ends this download early. So this row stands for one that goes on.
+  const { n } = await db.prepare('INSERT INTO downloads (id, until) VALUES (?, ?) RETURNING n').bind(link.id, Date.now() + 3600_000).first();
   const fast = await open();
   assert.equal(fast.burnAfterRead, true);
+  assert.equal(await row(link.id), null);
+  for (let part; !(part = await reader.read()).done;) parts.push(part.value);
+  const meta = JSON.parse(Buffer.from(slow.headers.get('x-paste-meta'), 'base64url'));
+  const [file] = await decryptFiles(meta, new Blob(parts), link.secret);
+  assert.ok(Buffer.from(await file.data.arrayBuffer()).equals(Buffer.from(content)));
   await until(async () => (await db.prepare('SELECT COUNT(*) AS n FROM downloads').first()).n === 1);
-  // Cleanup must leave it alone too, although its message is gone.
+  // Cleanup must leave the file alone too, although its message is gone.
   await cleanUp(2 * 3600_000);
   assert.ok(await bucket.head(link.id));
-  const meta = JSON.parse(Buffer.from(slow.headers.get('x-paste-meta'), 'base64url'));
-  const [file] = await decryptFiles(meta, await slow.blob(), link.secret);
-  assert.ok(Buffer.from(await file.data.arrayBuffer()).equals(Buffer.from(content)));
-  await until(async () => !await bucket.head(link.id));
+  await db.prepare('UPDATE downloads SET until = 1 WHERE n = ?').bind(n).run();
+  await cleanUp(2 * 3600_000);
+  assert.equal(await bucket.head(link.id), null);
 });
 
 test('a cancelled one-time download still deletes the file', async () => {
@@ -164,7 +173,8 @@ test('uploads in parts reject wrong sizes, unknown uploads, and incomplete or re
 
   const stale = (await start()).id;
   await db.prepare('UPDATE uploads SET created = ? WHERE id = ?').bind(Date.now() - 7 * 3600_000, stale).run();
-  await fails(part(1, CHUNK, stale), 404);
+  // Not the large part: a connection can break if its answer comes before all of it was sent.
+  await fails(part(2, 100, stale), 404);
   await fails(finish(stale, etags), 404);
   await cleanUp();
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM uploads').first()).n, 0);
@@ -244,12 +254,12 @@ test('the daily limits hold, also for parallel requests, and refused files are n
 });
 
 test('an upload in parts that exceeds the daily limit midway is discarded', async () => {
-  const { id } = await (await post(`${origin}/api/upload/start`, { version: 3, iv: encode(new Uint8Array(7)), size: 2 * CHUNK, expiresIn: 3600, burnAfterRead: false, hasPassword: false, readTokenHash: (await createReadToken()).readTokenHash })).json();
+  const { id } = await (await post(`${origin}/api/upload/start`, { version: 3, iv: encode(new Uint8Array(7)), size: CHUNK + 100, expiresIn: 3600, burnAfterRead: false, hasPassword: false, readTokenHash: (await createReadToken()).readTokenHash })).json();
   const used = await db.prepare("SELECT bytes FROM usage WHERE kind = 'file'").first('bytes');
   await db.prepare("UPDATE usage SET bytes = 20000000000 WHERE kind = 'file'").run();
-  await fails(post(`${origin}/api/upload/${id}/1`, new ArrayBuffer(CHUNK)), 507);
+  await fails(post(`${origin}/api/upload/${id}/2`, new ArrayBuffer(100)), 507);
   await db.prepare("UPDATE usage SET bytes = ? WHERE kind = 'file'").bind(used).run();
-  assert.equal((await post(`${origin}/api/upload/${id}/1`, new ArrayBuffer(CHUNK))).status, 200);
+  assert.equal((await post(`${origin}/api/upload/${id}/2`, new ArrayBuffer(100))).status, 200);
 });
 
 test('a requested secret reaches only the person who asked', async () => {
