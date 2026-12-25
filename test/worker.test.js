@@ -351,9 +351,10 @@ test('short-link salt lookups do not reveal which codes exist', async () => {
   const unkeyed = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('salt:abcdef'))).subarray(0, 16));
   assert.notEqual(unknown.salt, unkeyed);
   assert.notEqual((await (await post('/api/short/abcdeg', {})).json()).salt, unknown.salt);
-  // Fake answers use both derivation methods, so an older link does not stand out.
+  // While older links exist, fake answers use both derivation methods, so an older link does not stand out.
+  // Once the last one has expired, a fake answer must look like every real one.
   const kdfs = await Promise.all([...'abcdefghjkmnpqrstuvw'].map(async char => (await (await post(`/api/short/zzzzz${char}`, {})).json()).kdf));
-  assert.deepEqual([...new Set(kdfs)].sort(), ['argon2id', 'pbkdf2']);
+  assert.deepEqual([...new Set(kdfs)].sort(), Date.now() < Date.parse('2027-01-25T00:00:00Z') ? ['argon2id', 'pbkdf2'] : ['argon2id']);
 });
 
 test('short links work for files too', async () => {
