@@ -10,6 +10,7 @@
 
 const MAX_DEPTH = 20; // Quotes and lists in each other, or formatting in formatting. Anything deeper stays text.
 const MAX_COLUMNS = 100; // Browsers need seconds to lay out tables that are much wider and have thousands of rows.
+const MAX_LABEL = 300; // Where a link leads is shown after its text. A longer text could push that out of view.
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 
 const isBlank = text => /^[ \t]*$/.test(text);
@@ -220,23 +221,36 @@ function parseBlocks(source) {
   return root.children;
 }
 
-// Accepts complete web and mail addresses only. A user name in front of the host is refused, because
+const HOST = /^[a-z0-9._:[\]-]+$/;
+const MAIL = /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i;
+
+// Accepts complete web addresses and single mail addresses only. A user name in front of the host is refused, because
 // https://bank.example@other.example leads to other.example.
 function checkUrl(address) {
   try {
     const url = new URL(address);
-    const known = url.protocol === 'mailto:' ? url.pathname.includes('@') : ['http:', 'https:'].includes(url.protocol);
-    return known && !url.username && !url.password ? url : null;
+    if (url.protocol === 'mailto:') return MAIL.test(url.pathname) ? url : null;
+    return ['http:', 'https:'].includes(url.protocol) && HOST.test(url.host) && !url.username && !url.password ? url : null;
   } catch { return null; }
 }
 
-// Where a link leads is shown next to it, unless its text already says so.
+const textLength = nodes => nodes.reduce((sum, node) => sum + (node.length ?? node.count ?? textLength(node.children ?? [])), 0);
+
+// Where a link leads is shown after it, unless its text already is that address.
 function link(address, label, children) {
   const url = checkUrl(address);
   if (!url) return null;
-  const target = url.protocol === 'mailto:' ? url.pathname : url.host;
-  const obvious = label === target || (label === address && address.toLowerCase().includes(target));
-  return { type: 'a', href: url.href, target: obvious ? '' : target, children };
+  const mail = url.protocol === 'mailto:';
+  const target = mail ? url.pathname : url.host;
+  // An address speaks for itself only if it starts with the real host. With look-alike letters, for example, it does not.
+  const start = `${url.protocol}${mail ? '' : '//'}${target}`;
+  const obvious = label === target || (label === address
+    && address.slice(0, start.length).toLowerCase() === start.toLowerCase() && '/?#'.includes(address[start.length] ?? '/'));
+  if (!obvious && textLength(children) > MAX_LABEL) return null;
+  // A mail address can bring along more recipients or attachments, which nobody would see here.
+  const fields = url.search.slice(1).split('&').filter(field => /^(?:subject|body)=/i.test(field)).join('&');
+  const href = mail ? start + (fields && `?${fields}`) : url.href;
+  return { type: 'a', href, target: obvious ? '' : target, children };
 }
 
 const skipSpace = (source, at) => {
@@ -365,7 +379,9 @@ function emphasize(items) {
 }
 
 // Returns a list of strings, nodes, and runs that did not match.
-function parseInline(source) {
+function parseInline(text) {
+  // Characters that reverse the reading direction are dropped. They could make an address look like another one.
+  const source = text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
   const nodes = [];
   const brackets = []; // Every [ or ![ that has no ] yet.
   let linksFrom = 0; // The brackets before this one cannot become links, because links do not contain links.
@@ -400,9 +416,9 @@ function parseInline(source) {
       const close = list?.positions[list.next];
       if (close === undefined) nodes.push(run);
       else {
-        const text = source.slice(at, close).replaceAll('\n', ' ');
-        const padded = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text);
-        nodes.push({ type: 'code', children: [padded ? text.slice(1, -1) : text] });
+        const code = source.slice(at, close).replaceAll('\n', ' ');
+        const padded = code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code);
+        nodes.push({ type: 'code', children: [padded ? code.slice(1, -1) : code] });
         at = close + run.length;
       }
     } else if (token === '*' || token === '_') {
@@ -433,10 +449,10 @@ function parseInline(source) {
         if (!opener.image) linksFrom = brackets.length;
       } else { nodes.push(token); }
     } else if (token === '<') {
-      const pattern = /<(?:([a-z][a-z0-9+.-]{1,31}:[^\s<>]*)|([\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*))>/iy;
+      const pattern = /<([^\s<>]+)>/y;
       pattern.lastIndex = start;
-      const [, address, mail] = pattern.exec(source) ?? [];
-      const node = address || mail ? link(address ?? `mailto:${mail}`, address ?? mail, [address ?? mail]) : null;
+      const address = pattern.exec(source)?.[1];
+      const node = address ? link(MAIL.test(address) ? `mailto:${address}` : address, address, [address]) : null;
       nodes.push(node ?? token);
       if (node) at = pattern.lastIndex;
     } else if (/[\p{L}\p{N}]$/u.test(source.slice(Math.max(0, start - 2), start))) {
@@ -453,11 +469,16 @@ function parseInline(source) {
   return emphasize(nodes);
 }
 
+// Blank characters. Browsers join normal spaces, but not the others.
+const BLANK = /[\s\p{Cc}\u115f\u1160\u2800\u3164\uffa0]/gu;
+
 function appendInline(doc, parent, nodes, inLink = false) {
   for (const node of nodes) {
-    if (typeof node === 'string') parent.append(node);
+    // In a link, line breaks and blank characters turn into normal spaces. They could push away where it leads.
+    if (typeof node === 'string') parent.append(inLink ? node.replace(BLANK, ' ') : node);
     else if (node.run) parent.append(node.run.repeat(node.count));
-    else if (node.type === 'a' && inLink) appendInline(doc, parent, node.children, true);
+    else if (inLink && node.type === 'br') parent.append(' ');
+    else if (inLink && node.type === 'a') appendInline(doc, parent, node.children, true);
     else {
       const element = doc.createElement(node.type);
       parent.append(element);
@@ -466,7 +487,7 @@ function appendInline(doc, parent, nodes, inLink = false) {
         // A new tab keeps this page open. A one-time message could not be opened again.
         element.target = '_blank';
         element.rel = 'noopener noreferrer';
-        // Characters that reverse the reading direction must not change how the address looks.
+        // Right-to-left text around a link must not change how its address looks.
         element.dir = 'auto';
       }
       if (node.children) appendInline(doc, element, node.children, inLink || node.type === 'a');

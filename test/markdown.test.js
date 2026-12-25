@@ -29,6 +29,7 @@ function html(node) {
   const tag = [node.name, ...attributes.map(([name, value]) => `${name}="${value}"`)].join(' ');
   return ['br', 'hr'].includes(node.name) ? `<${tag}>` : `<${tag}>${inner}</${node.name}>`;
 }
+const content = node => (typeof node === 'string' ? node : node.children.map(content).join(''));
 const site = host => `<bdi class="link-target"> (${host})</bdi>`;
 
 const examples = {
@@ -76,6 +77,13 @@ const examples = {
     ['https://b\u0430nk.example', `<p><a href="https://xn--bnk-6cd.example/">https://b\u0430nk.example${site('xn--bnk-6cd.example')}</a></p>`],
     ['[a](mailto:me@a.example?subject=x) <me@a.example>', `<p><a href="mailto:me@a.example?subject=x">a${site('me@a.example')}</a> <a href="mailto:me@a.example">me@a.example</a></p>`],
     ['(see https://a.example/x_(y)). **https://a.example/z**', '<p>(see <a href="https://a.example/x_(y)">https://a.example/x_(y)</a>). <strong><a href="https://a.example/z">https://a.example/z</a></strong></p>'],
+    // An address must not look like another one, and nothing in a link may hide where it leads.
+    ['\u202ehttps://evil.example/\u2069=txen?nigol/elpmaxe.knab//:sptth', '<p><a href="https://evil.example/=txen?nigol/elpmaxe.knab//:sptth">https://evil.example/=txen?nigol/elpmaxe.knab//:sptth</a></p>'],
+    ['https://b\u0430nk.example/?xn--bnk-6cd.example', `<p><a href="https://xn--bnk-6cd.example/?xn--bnk-6cd.example">https://b\u0430nk.example/?xn--bnk-6cd.example${site('xn--bnk-6cd.example')}</a></p>`],
+    ['https://evil.example\\@bank.example', `<p><a href="https://evil.example/@bank.example">https://evil.example\\@bank.example${site('evil.example')}</a></p>`],
+    ['[https://bank.example\n\u3000\nb\u2800](https://evil.example)', `<p><a href="https://evil.example/">https://bank.example  b ${site('evil.example')}</a></p>`],
+    [`[${'a'.repeat(301)}](https://a.example)`, `<p>[${'a'.repeat(301)}](<a href="https://a.example/">https://a.example</a>)</p>`],
+    ['[a](mailto:me@a.example?bcc=me@evil.example&subject=x&attach=y)', `<p><a href="mailto:me@a.example?subject=x">a${site('me@a.example')}</a></p>`],
     ['„https://a.example/x“ [a](https://a.example', '<p>„<a href="https://a.example/x">https://a.example/x</a>“ [a](<a href="https://a.example/">https://a.example</a></p>'],
   ],
   'images are links and never load': [
@@ -96,8 +104,8 @@ for (const [name, cases] of Object.entries(examples)) {
 test('Markdown: other addresses never become links', () => {
   for (const address of [
     'javascript:alert(1)', 'JaVaScRiPt:alert(1)', '<java\\\tscript:alert(1)>', 'data:text/html,x', 'vbscript:x',
-    'file:///etc/passwd', 'blob:x', 'about:blank', '//evil.example', '/x', '#x', '?x', '',
-    'https://bank.example@evil.example', 'https://user:password@evil.example', 'https://', 'mailto:?to=me@a.example',
+    'file:///etc/passwd', 'file://a.example/x', 'ftp://a.example/x', 'app://a.example/x', 'blob:x', 'about:blank', '//evil.example', '/x', '#x', '?x', '',
+    'https://bank.example@evil.example', 'https://user:password@evil.example', 'https://', 'https://a,b.example', 'mailto:?to=me@a.example', 'mailto:me@a.example,me@evil.example',
   ]) {
     for (const text of [`[a](${address})`, `![a](${address})`, `<${address}>`, address]) {
       assert.deepEqual([...elements(render(text))].filter(({ name }) => name === 'a'), [], text);
@@ -112,7 +120,8 @@ test('Markdown: links open in a new tab, isolated from the text around them', ()
 
 test('Markdown: any text renders with known elements and safe links only', () => {
   const parts = ['a', ' ', '\n', '\n\n', '\t', '    ', '*', '**', '_', '~~', '`', '```', '- ', '1. ', '> ', '# ', '---', '|', '|-|-|\n', '|a|b|\n', '[', ']', '![', '(', ')',
-    '](', '](https://a.example)', '](javascript:x)', '<', '>', '<https://a.example>', 'https://a.example', 'javascript:', '"', '\\', '\u202e', '\ud83d', '\0', '😀'];
+    '](', '](https://a.example)', '](javascript:x)', '<', '>', '<https://a.example>', 'https://a.example', 'javascript:', '"', '\\', '\u202e', '\u2069', '\u3000', '\ud83d', '\0', '😀',
+    'https://\u0430.example/', 'xn--80a.example', '\\@'];
   const names = new Set(['p', 'br', 'hr', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'a', 'bdi', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
   const attributes = new Set(['name', 'children', 'depth', 'className', 'dir', 'start', 'href', 'target', 'rel', 'tabIndex', 'role', 'aria-label']);
   let seed = 1;
@@ -125,7 +134,14 @@ test('Markdown: any text renders with known elements and safe links only', () =>
       assert.deepEqual(Object.keys(element).filter(key => !attributes.has(key)), [], text);
       if (element.name !== 'a') continue;
       links++;
-      assert.equal(new URL(element.href).protocol, 'https:', text);
+      const { protocol, host } = new URL(element.href);
+      assert.equal(protocol, 'https:', text);
+      // Every link says where it leads: after its text, or because its text is that address.
+      const shown = content(element);
+      const last = element.children.at(-1);
+      const start = `https://${host}`;
+      assert.ok(last.name === 'bdi' ? content(last) === ` (${host})` : shown === host || (shown.startsWith(start) && '/?#'.includes(shown[start.length] ?? '/')), JSON.stringify([text, shown]));
+      assert.doesNotMatch(shown, /[\u202a-\u202e\u2066-\u2069]/, text);
     }
     assert.ok(links <= (text.match(/https:/g) ?? []).length, text);
   }

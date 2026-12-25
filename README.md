@@ -28,7 +28,7 @@ The interface focuses on writing and sharing: a large editor, a compact settings
 
 Switch on **Markdown** above the message (off by default) for headings, lists, links, tables, and code. A few buttons insert the formatting and **Preview** shows the result. The recipient sees the formatted text and can switch to the source. Format passwords and other exact text as code. Otherwise characters such as `*` and `_` in them can count as formatting and disappear.
 
-The rules are those of [CommonMark](https://commonmark.org/), plus tables, strikethrough, task lists, and bare links as on GitHub. Single line breaks are kept. HTML, link references, and footnotes stay as typed. Images are shown as links, so opening a message never contacts another site. Links must start with `http`, `https`, or `mailto`, open in a new tab, and show the host they lead to. The renderer is part of this repository (`web/markdown.browser.js`), so no third-party library handles the decrypted text.
+The rules are those of [CommonMark](https://commonmark.org/), plus tables, strikethrough, task lists, and bare links as on GitHub. Single line breaks are kept. HTML, link references, and footnotes stay as typed. Images are shown as links, so opening a message never contacts another site. Links must start with `http`, `https`, or `mailto` and open in a new tab. The host or mail address they lead to is shown after them, unless their text already is that address. The renderer is part of this repository (`web/markdown.browser.js`), so no third-party library handles the decrypted text.
 
 The setting is encrypted together with the text, as a ten-byte mark in front of it. The server cannot tell which messages use Markdown.
 
