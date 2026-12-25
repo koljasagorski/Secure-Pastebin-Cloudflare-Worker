@@ -83,11 +83,13 @@
               <div id="passwordWrapper" class="password-field" hidden>
                 <label for="passwordInput" class="sr-only">Message password</label>
                 <input id="passwordInput" type="password" autocomplete="new-password" placeholder="At least 12 characters" aria-describedby="passwordHelp">
+                <button id="suggestBtn" class="text-button" type="button">Suggest a passphrase</button>
+                <p id="suggestion" class="suggestion" role="status" hidden></p>
                 <label class="toggle-label short-toggle" for="enableShort">
                   <span>Also create a short link</span>
                   <input id="enableShort" type="checkbox" class="switch" aria-describedby="shortHelp">
                 </label>
-                <p id="shortHelp" class="setting-help">Easy to remember, but the password is then the only protection. Use a strong one.</p>
+                <p id="shortHelp" class="setting-help">Easy to remember, but the password is then the only protection. Locks after ten wrong passwords.</p>
               </div>
             </div>
             <button id="createBtn" class="button primary-button" type="submit">
@@ -114,6 +116,14 @@
               <label for="shortUrl" class="sr-only">Short link</label>
               <input id="shortUrl" type="text" readonly spellcheck="false" autocomplete="off">
               <button id="copyShortBtn" class="button primary-button" type="button">Copy short link</button>
+            </div>
+          </div>
+          <div id="passphraseBox" hidden>
+            <p class="body-copy short-label">Passphrase. Shown only here, so copy it now.</p>
+            <div class="share-field">
+              <label for="sharePassphrase" class="sr-only">Passphrase</label>
+              <input id="sharePassphrase" type="text" readonly spellcheck="false" autocomplete="off">
+              <button id="copyPassphraseBtn" class="button primary-button" type="button">Copy passphrase</button>
             </div>
           </div>
           <p id="copyStatus" class="copy-status" role="status"></p>

@@ -156,7 +156,7 @@ test('client-supplied IDs cannot overwrite an existing message', async () => {
 });
 
 test('security headers cover HTML, assets, errors, and API responses', async () => {
-  for (const path of ['/', '/app.js', '/crypto.js', '/argon2.browser.js', '/font.woff2', '/missing', '/api/read/invalid']) {
+  for (const path of ['/', '/app.js', '/crypto.js', '/argon2.browser.js', '/words.browser.js', '/font.woff2', '/missing', '/api/read/invalid']) {
     const r = await mf.dispatchFetch('https://paste.test' + path);
     assert.equal(r.headers.get('cache-control'), 'no-store');
     assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
@@ -275,11 +275,11 @@ function metaOf(response) {
 test('short links: a code alone releases or burns nothing, the password proof does', async () => {
   const text = await encrypt('short link text', PASSWORD);
   const auth = await authProof(PASSWORD, text.secret);
-  const created = await (await post('/api/create', payload({ encryptedData: text.encryptedData, hasPassword: true, burnAfterRead: true, short: true, salt: text.secret, authHash: auth.hash }))).json();
+  const created = await (await post('/api/create', payload({ encryptedData: text.encryptedData, hasPassword: true, burnAfterRead: true, short: true, kdf: 'argon2id', salt: text.secret, authHash: auth.hash }))).json();
   assert.match(created.shortCode, /^[2-9a-hj-km-np-z]{6}$/);
-  // Step 1 returns only the public salt, no ciphertext, and burns nothing.
+  // Step 1 returns only the public salt and derivation method, no ciphertext, and burns nothing.
   const salt = await (await post(`/api/short/${created.shortCode}`, {})).json();
-  assert.deepEqual(Object.keys(salt), ['salt']);
+  assert.deepEqual(Object.keys(salt).sort(), ['kdf', 'salt']);
   assert.equal(salt.salt, text.secret);
   // Wrong or malformed proofs fail without burning the one-time paste.
   const wrong = await authProof('another password!!', text.secret);
@@ -293,6 +293,56 @@ test('short links: a code alone releases or burns nothing, the password proof do
   assert.equal((await post(`/api/short/${created.shortCode}`, { proof: auth.proof })).status, 404);
 });
 
+async function shortPaste(options = {}) {
+  const text = await encrypt('guess me', PASSWORD);
+  const auth = await authProof(PASSWORD, text.secret);
+  const { id, shortCode } = await (await post('/api/create', payload({ encryptedData: text.encryptedData, hasPassword: true, short: true, kdf: 'argon2id', salt: text.secret, authHash: auth.hash, ...options }))).json();
+  const guess = proof => post(`/api/short/${shortCode}`, { proof });
+  return { id, shortCode, proof: auth.proof, guess };
+}
+const wrongProof = () => encode(crypto.getRandomValues(new Uint8Array(32)));
+
+test('ten wrong passwords lock a short link, also in parallel; the full link still works', async () => {
+  const { id, shortCode, proof, guess } = await shortPaste({ burnAfterRead: true });
+  assert.ok((await Promise.all(Array.from({ length: 30 }, () => guess(wrongProof())))).every(r => r.status === 404));
+  assert.equal((await db.prepare('SELECT failed_attempts AS n FROM pastes WHERE id = ?').bind(id).first()).n, 10);
+  const locked = await guess(proof);
+  assert.equal(locked.status, 404);
+  assert.deepEqual(await locked.json(), await (await post('/api/short/abcdef', { proof })).json());
+  assert.equal((await post(`/api/short/${shortCode}`, {})).status, 200);
+  assert.equal((await post(`/api/read/${id}`, { readToken: access.readToken })).status, 200);
+});
+
+test('nine wrong passwords do not lock a short link, and a correct one resets the counter', async () => {
+  const { proof, guess } = await shortPaste();
+  for (let round = 0; round < 2; round++) {
+    await Promise.all(Array.from({ length: 9 }, () => guess(wrongProof())));
+    assert.equal((await guess(proof)).status, 200);
+  }
+});
+
+test('older PBKDF2 short links say so and still open; new ones must use Argon2id', async () => {
+  const { id, shortCode, guess } = await shortPaste();
+  const step1 = async code => (await post(`/api/short/${code}`, {})).json();
+  assert.equal((await step1(shortCode)).kdf, 'argon2id');
+  // Turn the row into one from before Argon2id, then let the migration classify it.
+  const text = await encrypt('guess me', PASSWORD);
+  const legacy = await authProof(PASSWORD, text.secret, 'pbkdf2');
+  const classify = readFileSync('migrations/0006_short_link_guard.sql', 'utf8').split(';').find(sql => sql.trim().startsWith('UPDATE'));
+  const live = Date.parse('2026-12-25T09:14:51Z');
+  for (const [created, kdf] of [[live, 'argon2id'], [live - 1, 'pbkdf2']]) {
+    await db.prepare('UPDATE pastes SET created = ?, salt = ?, auth_hash = ? WHERE id = ?').bind(created, text.secret, legacy.hash, id).run();
+    await db.prepare(classify).run();
+    assert.deepEqual(await step1(shortCode), { salt: text.secret, kdf });
+  }
+  assert.equal((await guess(legacy.proof)).status, 200);
+  for (const kdf of [undefined, 'pbkdf2']) {
+    const refused = await post('/api/create', payload({ hasPassword: true, short: true, salt: text.secret, authHash: legacy.hash, kdf }));
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /Reload/);
+  }
+});
+
 test('short-link salt lookups do not reveal which codes exist', async () => {
   const unknown = await (await post('/api/short/abcdef', {})).json();
   assert.match(unknown.salt, /^[A-Za-z0-9_-]{22}$/);
@@ -301,12 +351,15 @@ test('short-link salt lookups do not reveal which codes exist', async () => {
   const unkeyed = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('salt:abcdef'))).subarray(0, 16));
   assert.notEqual(unknown.salt, unkeyed);
   assert.notEqual((await (await post('/api/short/abcdeg', {})).json()).salt, unknown.salt);
+  // Fake answers use both derivation methods, so an older link does not stand out.
+  const kdfs = await Promise.all([...'abcdefghjkmnpqrstuvw'].map(async char => (await (await post(`/api/short/zzzzz${char}`, {})).json()).kdf));
+  assert.deepEqual([...new Set(kdfs)].sort(), ['argon2id', 'pbkdf2']);
 });
 
 test('short links work for files too', async () => {
   const sealed = await encryptFiles([new File(['abc'], 'a.bin')], PASSWORD);
   const auth = await authProof(PASSWORD, sealed.secret);
-  const meta = { iv: sealed.iv, expiresIn: 3600, burnAfterRead: true, hasPassword: true, readTokenHash: access.readTokenHash, short: true, salt: sealed.secret, authHash: auth.hash };
+  const meta = { iv: sealed.iv, expiresIn: 3600, burnAfterRead: true, hasPassword: true, readTokenHash: access.readTokenHash, short: true, kdf: 'argon2id', salt: sealed.secret, authHash: auth.hash };
   const up = await mf.dispatchFetch('https://paste.test/api/upload', { method: 'POST', body: sealed.ciphertext,
     headers: { 'Content-Type': 'application/octet-stream', 'CF-Connecting-IP': '192.0.2.213', 'X-Paste-Meta': encode(new TextEncoder().encode(JSON.stringify(meta))) } });
   const { shortCode } = await up.json();
@@ -321,9 +374,9 @@ test('short links work for files too', async () => {
 
 test('short links need a password, a salt, and a proof hash; malformed codes are rejected', async () => {
   const auth = await authProof(PASSWORD, encrypted.secret);
-  assert.equal((await post('/api/create', payload({ short: true, salt: encrypted.secret, authHash: auth.hash }))).status, 400);
-  assert.equal((await post('/api/create', payload({ hasPassword: true, short: true, authHash: auth.hash }))).status, 400);
-  assert.equal((await post('/api/create', payload({ hasPassword: true, short: true, salt: encrypted.secret }))).status, 400);
+  assert.equal((await post('/api/create', payload({ short: true, kdf: 'argon2id', salt: encrypted.secret, authHash: auth.hash }))).status, 400);
+  assert.equal((await post('/api/create', payload({ hasPassword: true, short: true, kdf: 'argon2id', authHash: auth.hash }))).status, 400);
+  assert.equal((await post('/api/create', payload({ hasPassword: true, short: true, kdf: 'argon2id', salt: encrypted.secret }))).status, 400);
   assert.equal((await post('/api/short/ab0def', {})).status, 404);
   assert.equal((await mf.dispatchFetch('https://paste.test/abcdef')).status, 200);
   assert.equal((await mf.dispatchFetch('https://paste.test/ABCDEF')).status, 200);

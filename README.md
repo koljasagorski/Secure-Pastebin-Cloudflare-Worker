@@ -16,13 +16,13 @@ The interface focuses on writing and sharing: a large editor, a compact settings
 
 1. Enter a message (up to **64 KiB of UTF-8 text**) and choose an expiration: 1 hour, 1 day, 1 week, or 30 days.
 2. Optionally enable a password (at least 12 characters) and **Burn after reading**.
-3. Select **Create private link** and send the complete link to the recipient. Share any password separately.
+3. Select **Create private link** and send the complete link to the recipient. Share any password separately. **Suggest a passphrase** picks six random words (62 bits) in the browser from the [EFF short word list](https://www.eff.org/dice) (CC BY 3.0 US).
 4. The recipient selects **Open message**, then enters the password if required.
 
 ### Files and short links
 
 - **Files:** instead of text you can attach **up to 100 files, 100 MB in total** (the Workers request body limit, minus a little overhead for the metadata). The browser packs them into one bundle and encrypts it with AES-256-GCM; names, types, sizes, and the number of files are encrypted too. All files share one link, one expiration, and one retrieval: burn-after-reading releases the whole bundle once. The recipient can save files individually or all at once. Ciphertext is stored in **Cloudflare R2** (EU jurisdiction), never plaintext. Files are kept for **at most 48 hours** (1 hour, 1 day, or 2 days). Expiry is enforced on every read, the 15-minute cron deletes expired objects from R2 and D1, and an R2 lifecycle rule (`expire-after-2d`) removes anything the cron might miss, such as a failed upload.
-- **Short link (opt-in):** with a password you can tick "Also create a short link" (off by default) to get a link like `p.sgr.ski/k7m2xq`: six characters, no look-alikes. It carries no key, so the password does all the protecting. The server stores the public PBKDF2 salt and the SHA-256 of a **password-derived proof** (a separate PBKDF2 domain that cannot yield the AES key). Opening works in two steps: the server first returns only the salt (unknown codes get a fake salt keyed with a random server-side secret stored in D1, so existence is not revealed), then releases or burns the message only for a matching proof. Guessing a code therefore gets no ciphertext and cannot consume a one-time message. Someone who knows a code can still try passwords online at the rate limit, so use a strong password. The long link still works without a password.
+- **Short link (opt-in):** with a password you can tick "Also create a short link" (off by default) to get a link like `p.sgr.ski/k7m2xq`: six characters, no look-alikes. It carries no key, so the password does all the protecting. The server stores the public password salt and the SHA-256 of a **password-derived proof** (split from the AES key with HKDF, so it cannot yield that key). Opening works in two steps: the server first returns only the salt and the derivation method (unknown codes get fake ones keyed with a random server-side secret stored in D1, so existence is not revealed), then releases or burns the message only for a matching proof. Guessing a code therefore gets no ciphertext and cannot consume a one-time message. After **ten wrong passwords** in a row the short link stops working until it expires; the full link is unaffected. The counter is updated atomically before the message is looked up, so parallel guesses do not get past it, and a correct password resets it. The trade-off: anyone who knows a code can lock that short link on purpose. Full links work with or without a password.
 
 Whitespace, code, and Unicode text are preserved. Message text is displayed as text, never rendered as HTML. Losing the complete link means losing access.
 
@@ -53,8 +53,8 @@ AES-GCM already provides authenticated encryption. The password KDF uses the [OW
 
 ## Handover notes
 
-- Bindings: D1 `DB`, R2 bucket `FILES` = `secure-pastebin-files` (EU, lifecycle rule `expire-after-2d`), two rate limiters. Migrations `0003`/`0004` add `kind`, `salt`, `short_code`, `auth_hash`; `0005` adds the `server_secrets` table.
-- Endpoints: `POST /api/create` (text), `POST /api/upload` (raw ciphertext, options in the `X-Paste-Meta` header), `POST /api/read/:id` (read token), `POST /api/short/:code` (empty body: salt, `{proof}`: message). Short URLs `/<6 chars>` serve the same HTML.
+- Bindings: D1 `DB`, R2 bucket `FILES` = `secure-pastebin-files` (EU, lifecycle rule `expire-after-2d`), two rate limiters. Migrations `0003`/`0004` add `kind`, `salt`, `short_code`, `auth_hash`; `0005` adds the `server_secrets` table; `0006` adds `failed_attempts` and `kdf`.
+- Endpoints: `POST /api/create` (text), `POST /api/upload` (raw ciphertext, options in the `X-Paste-Meta` header), `POST /api/read/:id` (read token), `POST /api/short/:code` (empty body: salt and derivation method, `{proof}`: message). Short URLs `/<6 chars>` serve the same HTML.
 - Burn-after-read files: the D1 row is deleted atomically first, then the R2 object is streamed and deleted afterwards.
 - The upload limit equals the Workers plan limit (100 MB on Free/Pro). It would need chunking or direct R2 uploads to go higher.
 

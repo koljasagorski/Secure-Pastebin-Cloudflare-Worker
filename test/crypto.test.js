@@ -161,3 +161,18 @@ test('passwords use Argon2id; key and short-link proof are separate; PBKDF2 link
   const oldProof = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array([...salt, ...new TextEncoder().encode('short-link-auth')]), iterations: 600000, hash: 'SHA-256' }, material, 256);
   assert.equal((await authProof(password, sealed.secret, 'pbkdf2')).proof, encode(oldProof));
 });
+
+test('suggested passphrases are six list words, long enough, and drawn from the whole list', async () => {
+  const { createPassphrase } = await import('../web/crypto.browser.js');
+  const { WORDS } = await import('../web/words.browser.js');
+  assert.equal(new Set(WORDS).size, 1295);
+  assert.ok(WORDS.every(word => /^[a-z]{3,5}$/.test(word)));
+  const seen = new Set();
+  for (let i = 0; i < 5000; i++) {
+    const words = createPassphrase().split('-');
+    assert.equal(words.length, 6);
+    for (const word of words) seen.add(word);
+  }
+  assert.deepEqual([...seen].sort(), [...WORDS].sort());
+  assert.ok(createPassphrase().length >= 12);
+});

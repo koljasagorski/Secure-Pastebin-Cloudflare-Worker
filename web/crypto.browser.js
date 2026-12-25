@@ -1,4 +1,5 @@
 import { argon2idAsync } from './argon2.browser.js';
+import { WORDS } from './words.browser.js';
 
 export const MAX_PLAINTEXT = 65536;
 // Passwords use Argon2id (RFC 9106): 64 MiB of memory, 3 passes. Links created before that
@@ -27,6 +28,18 @@ export function decode(value) {
   const bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
   if (encode(bytes) !== value) throw new Error('Invalid share link');
   return bytes;
+}
+
+// Six words from a list of 1,295 give 62 bits of entropy.
+export function createPassphrase(count = 6) {
+  // Values at or above the largest multiple of the list size are redrawn, so every word is equally likely.
+  const limit = 65536 - 65536 % WORDS.length;
+  const words = [];
+  while (words.length < count) {
+    const [value] = crypto.getRandomValues(new Uint16Array(1));
+    if (value < limit) words.push(WORDS[value % WORDS.length]);
+  }
+  return words.join('-');
 }
 
 export async function createReadToken() {

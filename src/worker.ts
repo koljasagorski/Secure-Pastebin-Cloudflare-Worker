@@ -3,6 +3,7 @@ import CSS from '../web/style.css';
 import APP from '../web/app.browser.js';
 import CRYPTO from '../web/crypto.browser.js';
 import ARGON2 from '../web/argon2.browser.js';
+import WORDS from '../web/words.browser.js';
 import ICON from '../web/favicon.svg';
 import FONT from '../web/fonts/dm-sans.woff2';
 
@@ -10,6 +11,7 @@ const MAX_BODY = 96 * 1024;
 const MAX_CIPHERTEXT = 65536 + 16;
 const MAX_UPLOAD = 100_000_000; // Workers request body limit on Free/Pro; files are sent in one request.
 const MAX_META = 2048;
+const MAX_ATTEMPTS = 10; // Wrong passwords before a short link stops working.
 const ID = /^[a-f0-9]{32}$/;
 const SHORT = /^[2-9a-hj-km-np-z]{6}$/;
 const SHORT_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
@@ -34,6 +36,7 @@ type Paste = {
   id: string;
   kind: 'text' | 'file';
   salt: string | null;
+  failed_attempts: number;
   encrypted_data: string;
   created: number;
   expires_at: number;
@@ -115,7 +118,7 @@ async function readBody(request: Request, maxBytes = MAX_BODY): Promise<unknown>
 type Options = { expiresIn: number; burnAfterRead: boolean; hasPassword: boolean; readTokenHash: string; short: boolean; salt: string | null; authHash: string | null };
 
 function options(body: Record<string, unknown>, ttl: Set<number>): Options {
-  const { expiresIn, burnAfterRead, hasPassword, readTokenHash, short, salt, authHash } = body;
+  const { expiresIn, burnAfterRead, hasPassword, readTokenHash, short, salt, authHash, kdf } = body;
   if (typeof expiresIn !== 'number' || !ttl.has(expiresIn)) throw new HttpError(400, 'Invalid expiration');
   if (typeof burnAfterRead !== 'boolean' || typeof hasPassword !== 'boolean') throw new HttpError(400, 'Invalid options');
   if (!base64Bytes(readTokenHash, 32, 32)) throw new HttpError(400, 'A read token is required. Refresh the page and try again.');
@@ -124,6 +127,8 @@ function options(body: Record<string, unknown>, ttl: Set<number>): Options {
   // The password salt is public. authHash is the SHA-256 of a password-derived proof: the server
   // releases (or burns) a short-link paste only for a matching proof, never for the code alone.
   if (short && (!hasPassword || !base64Bytes(salt, 16, 16) || !base64Bytes(authHash, 32, 32))) throw new HttpError(400, 'Short links require a password');
+  // Tabs from before this release may still derive the proof with PBKDF2, and that link would never open.
+  if (short && kdf !== 'argon2id') throw new HttpError(400, 'This page is out of date. Reload it to create a short link.');
   return { expiresIn, burnAfterRead, hasPassword, readTokenHash, short: short === true, salt: short ? salt as string : null, authHash: short ? authHash as string : null };
 }
 
@@ -183,7 +188,7 @@ async function upload(request: Request, env: Env) {
   }
 }
 
-const COLUMNS = 'id, kind, salt, encrypted_data, created, expires_at, burn_after_read, has_password';
+const COLUMNS = 'id, kind, salt, failed_attempts, encrypted_data, created, expires_at, burn_after_read, has_password';
 
 // DELETE ... RETURNING is one atomic statement. Concurrent requests cannot both
 // receive a one-time paste. Authorization is part of that same statement.
@@ -202,21 +207,29 @@ async function read(request: Request, env: Env, ctx: ExecutionContext, short: bo
   let paste: Paste | null;
   if (short) {
     if (body.proof === undefined) {
-      // Step 1: the public salt, so the browser can derive its proof. Unknown or expired codes get a
-      // keyed fake salt (HMAC with a server-side random key), which outsiders cannot recompute,
-      // so this answer does not reveal which codes exist.
-      const row = await env.DB.prepare('SELECT salt FROM pastes WHERE short_code = ? AND auth_hash IS NOT NULL AND expires_at > ?')
-        .bind(key, Date.now()).first<{ salt: string }>();
+      // Step 1: the public salt and derivation method, so the browser can derive its proof. Unknown or
+      // expired codes get fake ones (HMAC with a server-side random key), which outsiders cannot
+      // recompute, so this answer does not reveal which codes exist.
+      const row = await env.DB.prepare('SELECT salt, kdf FROM pastes WHERE short_code = ? AND auth_hash IS NOT NULL AND expires_at > ?')
+        .bind(key, Date.now()).first<{ salt: string; kdf: string }>();
       const secret = await env.DB.prepare("SELECT value FROM server_secrets WHERE name = 'short_salt'").first<{ value: string }>();
       if (!secret) throw new Error('missing server secret');
       const hmac = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret.value), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      const fake = toBase64Url(new Uint8Array(await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(key))).subarray(0, 16));
-      return json({ salt: row?.salt ?? fake });
+      const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(key)));
+      return json(row ?? { salt: toBase64Url(mac.subarray(0, 16)), kdf: mac[16] & 1 ? 'pbkdf2' : 'argon2id' });
     }
     // Step 2: only a matching proof releases or burns anything. Wrong guesses leave the paste untouched.
     if (!base64Bytes(body.proof, 32, 32)) throw new HttpError(400, 'Invalid proof');
     const authHash = toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', fromBase64Url(body.proof))));
-    paste = await take(env, 'short_code = ? AND auth_hash = ?', [key, authHash]);
+    // Count a wrong guess before looking for the message. Parallel guesses then cannot get past the limit.
+    // A locked link answers like an unknown one.
+    await env.DB.prepare('UPDATE pastes SET failed_attempts = failed_attempts + 1 WHERE short_code = ? AND auth_hash != ? AND failed_attempts < ?')
+      .bind(key, authHash, MAX_ATTEMPTS).run();
+    paste = await take(env, 'short_code = ? AND auth_hash = ? AND failed_attempts < ?', [key, authHash, MAX_ATTEMPTS]);
+    // Earlier typos must not add up over the lifetime of a link that is opened several times.
+    if (paste?.failed_attempts && !paste.burn_after_read) {
+      await env.DB.prepare('UPDATE pastes SET failed_attempts = 0 WHERE id = ?').bind(paste.id).run();
+    }
   } else {
     let tokenHash: string | null = null;
     if (body.readToken !== undefined) {
@@ -277,6 +290,7 @@ export default {
         '/app.js': [APP, 'text/javascript; charset=utf-8'],
         '/crypto.js': [CRYPTO, 'text/javascript; charset=utf-8'],
         '/argon2.browser.js': [ARGON2, 'text/javascript; charset=utf-8'],
+        '/words.browser.js': [WORDS, 'text/javascript; charset=utf-8'],
         '/favicon.svg': [ICON, 'image/svg+xml'],
         '/favicon.ico': [ICON, 'image/svg+xml'],
       };
