@@ -1,12 +1,15 @@
 {
   "name": "secure-pastebin-cloudflare-worker",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "type": "module",
   "description": "Browser-encrypted, expiring message sharing on Cloudflare Workers and D1",
   "license": "MIT",
   "engines": {
     "node": ">=22.0.0"
+  },
+  "bin": {
+    "spaste": "cli/spaste.js"
   },
   "scripts": {
     "dev": "wrangler dev",
@@ -17,11 +20,13 @@
     "test": "node --test test/*.test.js",
     "build": "wrangler deploy --dry-run --outdir dist",
     "check": "npm run typecheck && npm test",
-    "deploy": "npm run db:remote && wrangler deploy",
+    "deploy": "npm run vendor && npm run db:remote && wrangler deploy",
     "pretest": "npm run build",
-    "vendor": "esbuild scripts/argon2.entry.js --bundle --format=esm --log-level=warning --outfile=web/argon2.browser.js",
+    "vendor": "node scripts/vendor.js",
     "prepare": "npm run vendor",
-    "prebuild": "npm run vendor"
+    "prebuild": "npm run vendor",
+    "predev": "npm run vendor",
+    "verify": "node scripts/verify.js"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261001.1",

@@ -1,38 +1,13 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { Miniflare } from 'miniflare';
-import { encrypt, decrypt, createReadToken, encryptFiles, decryptFiles, authProof, encode } from '../web/crypto.browser.js';
+import { readFileSync } from 'node:fs';
+import { encrypt, decrypt, createReadToken, encryptFiles, decryptFiles, authProof, encode, decode } from '../web/crypto.browser.js';
+import { startWorker } from '../scripts/local.js';
 
 let mf, db, encrypted, access;
 let ip = 0;
-const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 before(async () => {
-  mf = new Miniflare({ workers: [{
-    config: {
-      name: 'paste',
-      compatibilityDate: config.compatibility_date,
-      compatibilityFlags: config.compatibility_flags,
-      manifest: {
-        mainModule: 'worker.js',
-        modulesRoot: resolve('dist'),
-        modules: Object.fromEntries(readdirSync('dist')
-          .filter(name => name === 'worker.js' || /^[a-f0-9]{40}-/.test(name))
-          .map(name => [name, { type: name === 'worker.js' ? 'esm' : /\.(woff2|png)$/.test(name) ? 'data' : 'text', contents: readFileSync(resolve('dist', name), /\.(woff2|png)$/.test(name) ? undefined : 'utf8') }])),
-      },
-      env: {
-        DB: { type: 'd1', id: 'local-test' },
-        FILES: { type: 'r2', name: 'files' },
-        ...Object.fromEntries(config.ratelimits.map(({ name, namespace_id, simple }) => [name, { type: 'rate-limit', namespace: namespace_id, simple }])),
-      },
-    },
-    dev: { stripCfConnectingIp: false },
-  }] });
-  db = await mf.getD1Database('DB');
-  for (const file of readdirSync('migrations').filter(name => name.endsWith('.sql')).sort()) {
-    for (const sql of readFileSync('migrations/' + file, 'utf8').split(';').filter(sql => sql.trim())) await db.prepare(sql).run();
-  }
+  ({ mf, db } = await startWorker());
   encrypted = await encrypt('local integration test\n  unchanged whitespace');
   access = await createReadToken();
 });
@@ -54,7 +29,7 @@ async function create(options = {}) {
 }
 
 test('repeated reads preserve the chosen expiration and return decryptable ciphertext', async () => {
-  for (const ttl of [3600, 86400, 604800, 2592000]) {
+  for (const ttl of [300, 900, 3600, 86400, 172800, 604800, 2592000]) {
     const { id, expiresAt } = await create({ expiresIn: ttl });
     for (let i = 0; i < 2; i++) {
       const response = await post(`/api/read/${id}`, { readToken: access.readToken });
@@ -156,12 +131,12 @@ test('client-supplied IDs cannot overwrite an existing message', async () => {
 });
 
 test('security headers cover HTML, assets, errors, and API responses', async () => {
-  for (const path of ['/', '/app.js', '/crypto.js', '/argon2.browser.js', '/words.browser.js', '/markdown.browser.js', '/font.woff2', '/missing', '/api/read/invalid']) {
+  for (const path of ['/', '/index.html', '/abcdef', '/verify', '/version.json', '/spaste.mjs', '/style.css', '/app.js', '/client.browser.js', '/crypto.browser.js', '/font.woff2', '/missing', '/api/read/invalid']) {
     const r = await mf.dispatchFetch('https://paste.test' + path);
     assert.equal(r.headers.get('cache-control'), 'no-store');
     assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
-    assert.match(r.headers.get('content-security-policy'), /script-src 'self';/);
+    assert.match(r.headers.get('content-security-policy'), /script-src 'self'( 'sha256-[A-Za-z0-9+/]{43}=')?;/);
     assert.equal(r.headers.get('access-control-allow-origin'), null);
     assert.equal(r.headers.get('cross-origin-opener-policy'), 'same-origin');
     assert.equal(r.headers.get('cross-origin-resource-policy'), 'same-origin');
@@ -193,11 +168,13 @@ test('creation rate limit returns 429 and Retry-After', async () => {
 });
 
 const PASSWORD = 'correct horse battery';
+const ciphertext = async sealed => (await sealed.chunks.next()).value.bytes;
+const metaOf = response => JSON.parse(new TextDecoder().decode(decode(response.headers.get('x-paste-meta'))));
 async function upload(options = {}, file = new File(['file bytes \u00fc'], 'note \u00fc.txt', { type: 'text/plain' }), password = null) {
   const sealed = await encryptFiles([file].flat(), password);
-  const meta = { iv: sealed.iv, expiresIn: 86400, burnAfterRead: false, hasPassword: sealed.hasPassword, readTokenHash: access.readTokenHash, ...options };
+  const meta = { version: sealed.version, iv: sealed.iv, expiresIn: 86400, burnAfterRead: false, hasPassword: sealed.hasPassword, readTokenHash: access.readTokenHash, ...options };
   const response = await mf.dispatchFetch('https://paste.test/api/upload', {
-    method: 'POST', body: sealed.ciphertext,
+    method: 'POST', body: await ciphertext(sealed),
     headers: { 'Content-Type': 'application/octet-stream', 'CF-Connecting-IP': `192.0.2.${++ip}`,
       'X-Paste-Meta': encode(new TextEncoder().encode(JSON.stringify(meta))), ...options.headers },
   });
@@ -206,8 +183,7 @@ async function upload(options = {}, file = new File(['file bytes \u00fc'], 'note
 async function download(id) {
   const response = await post(`/api/read/${id}`, { readToken: access.readToken });
   if (response.status !== 200) return { response };
-  const meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(response.headers.get('x-paste-meta').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
-  return { response, meta, bytes: await response.arrayBuffer() };
+  return { response, meta: metaOf(response), bytes: new Blob([await response.arrayBuffer()]) };
 }
 
 test('file round trip: ciphertext in R2, name and type encrypted, plaintext never stored', async () => {
@@ -221,10 +197,11 @@ test('file round trip: ciphertext in R2, name and type encrypted, plaintext neve
   assert.ok(stored);
   const { response: read, meta, bytes } = await download(id);
   assert.equal(read.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(meta.version, 3);
   assert.equal(meta.iv, sealed.iv);
-  const [file] = await decryptFiles(meta.iv, bytes, sealed.secret);
+  const [file] = await decryptFiles(meta, bytes, sealed.secret);
   assert.equal(file.name, 'note \u00fc.txt');
-  assert.equal(new TextDecoder().decode(file.data), 'file bytes \u00fc');
+  assert.equal(await file.data.text(), 'file bytes \u00fc');
   assert.equal((await download(id)).response.status, 200);
 });
 
@@ -232,8 +209,8 @@ test('several files share one link and one stored object', async () => {
   const { response, sealed } = await upload({ burnAfterRead: true }, [new File(['first'], 'a.txt'), new File(['second'], 'b.txt')]);
   const { id } = await response.json();
   const { meta, bytes } = await download(id);
-  const files = await decryptFiles(meta.iv, bytes, sealed.secret);
-  assert.deepEqual(files.map(file => [file.name, new TextDecoder().decode(file.data)]), [['a.txt', 'first'], ['b.txt', 'second']]);
+  const files = await decryptFiles(meta, bytes, sealed.secret);
+  assert.deepEqual(await Promise.all(files.map(async file => [file.name, await file.data.text()])), [['a.txt', 'first'], ['b.txt', 'second']]);
   assert.equal((await download(id)).response.status, 404);
 });
 
@@ -262,7 +239,7 @@ test('cleanup removes files that have no row, but not recent ones or files that 
 
 test('file uploads accept only 1 hour, 1 day, and 48 hours and reject bad requests', async () => {
   assert.equal((await upload({ expiresIn: 172800 })).response.status, 201);
-  for (const expiresIn of [604800, 2592000, 60]) assert.equal((await upload({ expiresIn })).response.status, 400);
+  for (const expiresIn of [300, 900, 604800, 2592000, 60]) assert.equal((await upload({ expiresIn })).response.status, 400);
   assert.equal((await upload({ readTokenHash: 'x' })).response.status, 400);
   assert.equal((await upload({ short: true })).response.status, 400);
   assert.equal((await upload({ headers: { 'X-Paste-Meta': '!' } })).response.status, 400);
@@ -282,10 +259,6 @@ test('cleanup removes expired files from R2 and D1', async () => {
   assert.equal(await (await mf.getR2Bucket('FILES')).get(id), null);
   assert.equal(await db.prepare('SELECT id FROM pastes WHERE id = ?').bind(id).first(), null);
 });
-
-function metaOf(response) {
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(response.headers.get('x-paste-meta').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
-}
 
 test('short links: a code alone releases or burns nothing, the password proof does', async () => {
   const text = await encrypt('short link text', PASSWORD);
@@ -375,8 +348,8 @@ test('short-link salt lookups do not reveal which codes exist', async () => {
 test('short links work for files too', async () => {
   const sealed = await encryptFiles([new File(['abc'], 'a.bin')], PASSWORD);
   const auth = await authProof(PASSWORD, sealed.secret);
-  const meta = { iv: sealed.iv, expiresIn: 3600, burnAfterRead: true, hasPassword: true, readTokenHash: access.readTokenHash, short: true, kdf: 'argon2id', salt: sealed.secret, authHash: auth.hash };
-  const up = await mf.dispatchFetch('https://paste.test/api/upload', { method: 'POST', body: sealed.ciphertext,
+  const meta = { version: 3, iv: sealed.iv, expiresIn: 3600, burnAfterRead: true, hasPassword: true, readTokenHash: access.readTokenHash, short: true, kdf: 'argon2id', salt: sealed.secret, authHash: auth.hash };
+  const up = await mf.dispatchFetch('https://paste.test/api/upload', { method: 'POST', body: await ciphertext(sealed),
     headers: { 'Content-Type': 'application/octet-stream', 'CF-Connecting-IP': '192.0.2.213', 'X-Paste-Meta': encode(new TextEncoder().encode(JSON.stringify(meta))) } });
   const { shortCode } = await up.json();
   const wrong = await authProof('another password!!', sealed.secret);
@@ -384,7 +357,7 @@ test('short links work for files too', async () => {
   const first = await post(`/api/short/${shortCode}`, { proof: auth.proof });
   assert.equal(first.status, 200);
   const info = metaOf(first);
-  assert.equal((await decryptFiles(info.iv, await first.arrayBuffer(), info.salt, PASSWORD))[0].name, 'a.bin');
+  assert.equal((await decryptFiles(info, await first.blob(), info.salt, PASSWORD))[0].name, 'a.bin');
   assert.equal((await post(`/api/short/${shortCode}`, { proof: auth.proof })).status, 404);
 });
 

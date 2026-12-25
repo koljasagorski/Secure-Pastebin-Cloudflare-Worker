@@ -1,0 +1,35 @@
+name: Verify website
+# Checks every day that p.sgr.ski serves exactly what the public source builds. See "Checking the website" in the README.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'koljasagorski/Secure-Pastebin-Cloudflare-Worker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      # GitHub also finds commits of forks under this repository. Only one that is part of main counts.
+      - name: Check out the commit that the website names
+        run: |
+          commit=$(curl --fail --silent --show-error --max-time 30 https://p.sgr.ski/version.json | jq --raw-output .commit)
+          if ! [[ $commit =~ ^[a-f0-9]{40}$ ]]; then echo "The website does not name a commit."; exit 1; fi
+          if ! git merge-base --is-ancestor "$commit" HEAD; then echo "$commit is not part of main."; exit 1; fi
+          git checkout --detach "$commit"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run verify

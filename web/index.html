@@ -32,10 +32,27 @@
         <p id="errorMessage"></p>
       </div>
 
+      <section id="decryptView" class="message-view" aria-labelledby="messageTitle" hidden>
+        <div class="message-heading"><h2 id="messageTitle" tabindex="-1">Just for you.</h2><div class="message-actions"><button id="sourceBtn" class="text-button" type="button" hidden>Show source</button><button id="copyMessageBtn" class="text-button" type="button">Copy message</button></div></div>
+        <div id="renderedContent" class="decrypted-content markdown" role="region" aria-label="Message" tabindex="0" hidden></div>
+        <div id="decryptedContent" class="decrypted-content" dir="auto"></div>
+        <div id="fileResult" class="file-result" hidden>
+          <ul id="openedFiles" class="file-list" aria-label="Received files"></ul>
+          <button id="downloadBtn" class="button primary-button" type="button"><span id="downloadLabel">Download file</span> <span aria-hidden="true">↓</span></button>
+        </div>
+        <div class="message-bottom">
+          <p id="burnNotice" class="inline-note" hidden>This note has been removed from active storage. Keep this tab open for as long as you need it.</p>
+          <p id="messageCopyStatus" class="copy-status" role="status"></p>
+          <p id="readsNotice" class="inline-note" hidden></p>
+          <button id="replyBtn" class="button secondary-button" type="button">Reply</button>
+          <a id="newBtn" class="text-link" href="/">Write your own note <span aria-hidden="true">↗</span></a>
+        </div>
+      </section>
+
       <form id="createView" novalidate>
         <fieldset id="createFields" class="workspace">
           <legend class="sr-only">Create an encrypted message</legend>
-          <div class="composer">
+          <div id="composer" class="composer">
             <div class="editor-heading">
               <label for="content">Your message</label>
               <label id="markdownToggle" class="toggle-label" for="markdown"><span>Markdown</span><input id="markdown" type="checkbox" class="switch" aria-controls="formatBar"></label>
@@ -55,7 +72,7 @@
             <div class="file-row">
               <input id="fileInput" class="sr-only" type="file" multiple aria-describedby="fileHint">
               <label id="fileLabel" for="fileInput" class="file-button">Attach files instead</label>
-              <span id="fileHint" class="file-hint">Up to 100 MB in total, kept for at most 48 hours.</span>
+              <span id="fileHint" class="file-hint">Or drop or paste them here. Up to 1 GB, kept for at most 48 hours.</span>
               <button id="clearFileBtn" class="text-button" type="button" hidden>Remove all</button>
             </div>
             <ul id="selectedFiles" class="file-list" aria-label="Selected files" hidden></ul>
@@ -67,9 +84,11 @@
 
           <aside class="settings" aria-label="Sharing settings">
             <h2>Sharing settings</h2>
-            <div class="setting expiration">
+            <div class="setting select-setting">
               <label for="expiresIn">Available for</label>
               <select id="expiresIn">
+                <option value="300" data-text-only>5 minutes</option>
+                <option value="900" data-text-only>15 minutes</option>
                 <option value="3600">1 hour</option>
                 <option value="86400" selected>1 day</option>
                 <option value="172800">2 days</option>
@@ -77,14 +96,17 @@
                 <option value="2592000" data-text-only>30 days</option>
               </select>
             </div>
-            <div class="setting toggle-setting">
-              <label class="toggle-label" for="burnAfterRead">
-                <span>Burn after reading</span>
-                <input id="burnAfterRead" type="checkbox" class="switch" aria-describedby="burnHelp">
-              </label>
-              <p id="burnHelp" class="setting-help">One retrieval. Then it’s gone from active storage.</p>
+            <div id="readsSetting" class="setting select-setting">
+              <label for="maxReads">Can be opened</label>
+              <select id="maxReads" aria-describedby="readsHelp">
+                <option value="">Unlimited</option>
+                <option value="1">Once, then burn it</option>
+                <option value="3">3 times</option>
+                <option value="10">10 times</option>
+              </select>
+              <p id="readsHelp" class="setting-help">After the last time it’s gone from active storage.</p>
             </div>
-            <div class="setting toggle-setting password-setting">
+            <div id="passwordSetting" class="setting toggle-setting password-setting">
               <label class="toggle-label" for="enablePassword">
                 <span>Add a password</span>
                 <input id="enablePassword" type="checkbox" class="switch" aria-controls="passwordWrapper" aria-describedby="passwordHelp">
@@ -107,8 +129,70 @@
             </button>
           </aside>
         </fieldset>
-        <p class="workspace-note">Only the full link can unlock your message. Keep it somewhere safe.</p>
+        <p id="createNote" class="workspace-note">Only the full link can unlock your message. Keep it somewhere safe.</p>
+        <p id="requestTeaser" class="workspace-note">Need something from someone else? <button id="requestBtn" class="text-button" type="button">Ask for a secret</button></p>
       </form>
+
+      <section id="requestView" class="reader-panel" aria-labelledby="requestTitle" hidden>
+        <form id="requestForm" class="reader-main" novalidate>
+          <p class="state-label">Ask for a secret</p>
+          <h2 id="requestTitle" tabindex="-1">Get a password or a file, privately.</h2>
+          <p class="body-copy">You get two links: one to send to the other person, and one for you to read the answer.</p>
+          <label for="requestExpiresIn" class="field-label">They can answer for</label>
+          <select id="requestExpiresIn">
+            <option value="3600">1 hour</option>
+            <option value="86400">1 day</option>
+            <option value="604800" selected>1 week</option>
+            <option value="2592000">30 days</option>
+          </select>
+          <button id="requestCreateBtn" class="button primary-button" type="submit"><span id="requestBtnText">Create request</span><span aria-hidden="true">↗</span></button>
+        </form>
+        <aside class="reader-note">
+          <h3>How it works</h3>
+          <p>Your browser creates a pair of keys. The other person’s browser encrypts with one, and only the one in your link can decrypt.</p>
+          <p>The first answer counts. Nobody can change it afterwards.</p>
+        </aside>
+      </section>
+
+      <section id="inboxView" class="result-view" aria-labelledby="inboxTitle" hidden>
+        <div class="result-main">
+          <p class="state-label">Your request</p>
+          <h2 id="inboxTitle" tabindex="-1">Waiting for an answer.</h2>
+          <div id="requestLinks" hidden>
+            <p class="body-copy short-label">1. Send this link to the person you are asking.</p>
+            <div class="share-field">
+              <label for="askUrl" class="sr-only">Link for the other person</label>
+              <input id="askUrl" type="text" readonly spellcheck="false" autocomplete="off">
+              <button id="copyAskBtn" class="button primary-button" type="button">Copy link</button>
+            </div>
+            <button id="askQrBtn" class="text-button qr-button" type="button" aria-expanded="false" aria-controls="askQr">Show QR code</button>
+            <div id="askQr" class="qr" hidden></div>
+            <p class="body-copy short-label">2. Keep this one for yourself. It is the only way to read the answer if you close this page.</p>
+            <div class="share-field">
+              <label for="boxUrl" class="sr-only">Your private link</label>
+              <input id="boxUrl" type="text" readonly spellcheck="false" autocomplete="off">
+              <button id="copyBoxBtn" class="button secondary-button" type="button">Copy private link</button>
+            </div>
+            <p id="requestCopyStatus" class="copy-status" role="status"></p>
+          </div>
+          <p id="inboxStatus" class="body-copy" role="status"></p>
+          <button id="openAnswerBtn" class="button primary-button" type="button" hidden>Open the answer <span aria-hidden="true">↗</span></button>
+        </div>
+        <aside class="receipt" aria-label="Request details">
+          <div><h3>Open until</h3><p id="requestExpiry"></p></div>
+          <div><h3>Answers</h3><p>One, and it can be opened once</p></div>
+          <a class="text-link" href="/">Write a note instead <span aria-hidden="true">↗</span></a>
+        </aside>
+      </section>
+
+      <section id="answeredView" class="reader-panel" aria-labelledby="answeredTitle" hidden>
+        <div class="reader-main">
+          <p class="state-label">Encrypted and delivered</p>
+          <h2 id="answeredTitle" tabindex="-1">Your answer is on its way.</h2>
+          <p class="body-copy">There is no link to send. Only the person who asked can open it, once. You can close this page.</p>
+        </div>
+        <aside class="reader-note"><h3>Available until</h3><p id="answerExpiry"></p></aside>
+      </section>
 
       <section id="resultBox" class="result-view" aria-labelledby="resultTitle" hidden>
         <div class="result-main">
@@ -120,6 +204,8 @@
             <input id="shareUrl" type="text" readonly spellcheck="false" autocomplete="off">
             <button id="copyBtn" class="button primary-button" type="button">Copy link</button>
           </div>
+          <button id="qrBtn" class="text-button qr-button" type="button" aria-expanded="false" aria-controls="qr">Show QR code</button>
+          <div id="qr" class="qr" hidden></div>
           <div id="shortBox" hidden>
             <p class="body-copy short-label">Short link. Easy to remember, opens only with the password.</p>
             <div class="share-field">
@@ -173,21 +259,6 @@
         <aside class="reader-note"><h3>Stays in this tab</h3><p>Your password is used here to decrypt the message. It is never sent to the server.</p></aside>
       </section>
 
-      <section id="decryptView" class="message-view" aria-labelledby="messageTitle" hidden>
-        <div class="message-heading"><h2 id="messageTitle" tabindex="-1">Just for you.</h2><div class="message-actions"><button id="sourceBtn" class="text-button" type="button" hidden>Show source</button><button id="copyMessageBtn" class="text-button" type="button">Copy message</button></div></div>
-        <div id="renderedContent" class="decrypted-content markdown" role="region" aria-label="Message" tabindex="0" hidden></div>
-        <div id="decryptedContent" class="decrypted-content" dir="auto"></div>
-        <div id="fileResult" class="file-result" hidden>
-          <ul id="openedFiles" class="file-list" aria-label="Received files"></ul>
-          <button id="downloadBtn" class="button primary-button" type="button"><span id="downloadLabel">Download file</span> <span aria-hidden="true">↓</span></button>
-        </div>
-        <div class="message-bottom">
-          <p id="burnNotice" class="inline-note" hidden>This note has been removed from active storage. Keep this tab open for as long as you need it.</p>
-          <p id="messageCopyStatus" class="copy-status" role="status"></p>
-          <a id="newBtn" class="text-link" href="/">Write your own note <span aria-hidden="true">↗</span></a>
-        </div>
-      </section>
-
       <p id="recoveryLink" class="recovery-link" hidden><a class="text-link" href="/">Start a new message <span aria-hidden="true">↗</span></a></p>
     </main>
 
@@ -199,7 +270,7 @@
         </div>
         <div class="footer-security-copy">
           <p><strong>AES-256-GCM encrypts your message or files on your device.</strong> We store only the encrypted data; your key and password are never sent to our server.</p>
-          <p class="security-detail">Optional passwords: Argon2id with 64 MiB of memory.</p>
+          <p class="security-detail">Optional passwords: Argon2id with 64 MiB of memory. <a class="inline-link" href="/verify">Check that this website runs the public code</a>.</p>
           <a class="security-link" href="https://github.com/koljasagorski/Secure-Pastebin-Cloudflare-Worker/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">How your message is protected <span aria-hidden="true">↗</span></a>
         </div>
       </section>
@@ -214,11 +285,13 @@
     <div class="dialog-heading"><span class="wordmark" aria-hidden="true">paste<span>.</span></span><button id="closeAboutBtn" type="button" class="text-button">Close <span aria-hidden="true">×</span></button></div>
     <h2 id="aboutTitle">A private way to pass a note.</h2>
     <div class="about-body">
-      <h3>Encrypted before it leaves.</h3><p>Your browser encrypts the text. The server stores ciphertext; the key stays in the part of the link after #.</p>
-      <h3>Files and short links.</h3><p>Attach up to 100 files, 100 MB in total. They are encrypted together in your browser, shared with one link, and deleted after at most 48 hours. With a password you also get a six-character short link.</p>
-      <h3>Formatting, if you want it.</h3><p>Switch on Markdown for headings, lists, links, tables, and code. The recipient sees the formatted text and can switch to the source. Format passwords as code, so that no character in them counts as formatting. HTML and images from a message are never loaded, and links show where they lead.</p>
-      <h3>You choose how long.</h3><p>Set an expiry, or allow a single retrieval. One-time messages are deleted from active storage before decryption. Provider backups may retain earlier encrypted copies.</p>
+      <h3>Encrypted before it leaves.</h3><p>Your browser encrypts the text. The server stores ciphertext; the key stays in the part of the link after #. You can <a href="/verify">compare the code of this website</a> with its public source.</p>
+      <h3>Files and short links.</h3><p>Attach, drop, or paste up to 100 files, 1 GB in total. They are encrypted together in your browser, shared with one link, and deleted after at most 48 hours. With a password you can also get a six-character short link.</p>
+      <h3>Ask for a secret.</h3><p>Send someone a link through which they can give you a password or a file. Only you can open their answer. The first answer counts, so send the link only to the person you are asking.</p>
+      <h3>Formatting, if you want it.</h3><p>Switch on Markdown for headings, lists, links, tables, and code with coloured syntax. The recipient sees the formatted text and can switch to the source. Format passwords as code, so that no character in them counts as formatting. HTML and images from a message are never loaded, and links show where they lead.</p>
+      <h3>You choose how long.</h3><p>Set an expiry, and how often the message can be opened. The last retrieval deletes it from active storage, before decryption. Provider backups may retain earlier encrypted copies.</p>
       <h3>Share with care.</h3><p>Anyone with the full link can read the message unless you add a password. The recipient can save it. You still trust this website’s code, your browser, and your device.</p>
+      <h3>In the terminal.</h3><p>The command line tool <a href="https://github.com/koljasagorski/Secure-Pastebin-Cloudflare-Worker#command-line" target="_blank" rel="noopener noreferrer">spaste</a> sends and opens the same links.</p>
       <a class="text-link" href="https://github.com/koljasagorski/Secure-Pastebin-Cloudflare-Worker#encryption-and-privacy" target="_blank" rel="noopener noreferrer">Read the security details <span aria-hidden="true">↗</span></a>
     </div>
     <p class="credits">Based on Secure Pastebin by TheGreatAzizi.<br>Maintained by koljasagorski. Open source under MIT.</p>
