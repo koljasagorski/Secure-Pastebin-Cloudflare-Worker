@@ -130,7 +130,10 @@
           </aside>
         </fieldset>
         <p id="createNote" class="workspace-note">Only the full link can unlock your message. Keep it somewhere safe.</p>
-        <p id="requestTeaser" class="workspace-note">Need something from someone else? <button id="requestBtn" class="text-button" type="button">Ask for a secret</button></p>
+        <div id="requestTeaser" class="request-teaser">
+          <p>Need something from someone else?</p>
+          <button id="requestBtn" class="button secondary-button" type="button"><span>Ask for a secret</span><span aria-hidden="true">↗</span></button>
+        </div>
       </form>
 
       <section id="requestView" class="reader-panel" aria-labelledby="requestTitle" hidden>

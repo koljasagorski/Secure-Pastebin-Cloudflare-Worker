@@ -118,8 +118,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .button-arrow { font-size: 18px; font-weight: 400; line-height: 1; }
 .settings > .button { width: 100%; margin-top: 30px; }
 .workspace-note { color: var(--muted); font-size: 12px; margin-top: 16px; }
-.workspace-note + .workspace-note { margin-top: 0; }
-.workspace-note .text-button { padding: 10px 0; font-size: 12px; color: var(--accent); text-decoration: underline; text-decoration-color: var(--control-line); text-underline-offset: 4px; }
+.request-teaser { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px 24px; margin-top: 24px; padding: 16px 20px; background: var(--accent-soft); border: 1px solid var(--line); border-radius: var(--radius); font-size: 15px; font-weight: 550; }
+.request-teaser .button { background: var(--surface); }
 .message-view:not([hidden]) ~ :is(#createView, #resultBox) { margin-top: 28px; }
 .footer { margin-top: auto; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .footer-security { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; padding-block: 32px; }
@@ -298,6 +298,7 @@ dialog h2 { max-width: 16ch; }
   .switch:checked::after { transform: translateX(14px); }
   .settings > .button { min-height: 49px; margin-top: 26px; }
   .workspace-note { font-size: 11px; line-height: 1.7; max-width: 43ch; }
+  .request-teaser .button { width: 100%; }
   .footer-security { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-block: 28px; }
   .footer-security h2 { font-size: 28px; }
   .footer-bottom { font-size: 11px; padding-block: 14px 20px; align-items: flex-start; }
