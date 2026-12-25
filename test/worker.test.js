@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Miniflare } from 'miniflare';
-import { encrypt, decrypt, createReadToken, encryptFile, decryptFile, authProof, encode } from '../web/crypto.browser.js';
+import { encrypt, decrypt, createReadToken, encryptFiles, decryptFiles, authProof, encode } from '../web/crypto.browser.js';
 
 let mf, db, encrypted, access;
 let ip = 0;
@@ -194,7 +194,7 @@ test('creation rate limit returns 429 and Retry-After', async () => {
 
 const PASSWORD = 'correct horse battery';
 async function upload(options = {}, file = new File(['file bytes \u00fc'], 'note \u00fc.txt', { type: 'text/plain' }), password = null) {
-  const sealed = await encryptFile(file, password);
+  const sealed = await encryptFiles([file].flat(), password);
   const meta = { iv: sealed.iv, expiresIn: 86400, burnAfterRead: false, hasPassword: sealed.hasPassword, readTokenHash: access.readTokenHash, ...options };
   const response = await mf.dispatchFetch('https://paste.test/api/upload', {
     method: 'POST', body: sealed.ciphertext,
@@ -222,10 +222,19 @@ test('file round trip: ciphertext in R2, name and type encrypted, plaintext neve
   const { response: read, meta, bytes } = await download(id);
   assert.equal(read.headers.get('content-type'), 'application/octet-stream');
   assert.equal(meta.iv, sealed.iv);
-  const file = await decryptFile(meta.iv, bytes, sealed.secret);
+  const [file] = await decryptFiles(meta.iv, bytes, sealed.secret);
   assert.equal(file.name, 'note \u00fc.txt');
   assert.equal(new TextDecoder().decode(file.data), 'file bytes \u00fc');
   assert.equal((await download(id)).response.status, 200);
+});
+
+test('several files share one link and one stored object', async () => {
+  const { response, sealed } = await upload({ burnAfterRead: true }, [new File(['first'], 'a.txt'), new File(['second'], 'b.txt')]);
+  const { id } = await response.json();
+  const { meta, bytes } = await download(id);
+  const files = await decryptFiles(meta.iv, bytes, sealed.secret);
+  assert.deepEqual(files.map(file => [file.name, new TextDecoder().decode(file.data)]), [['a.txt', 'first'], ['b.txt', 'second']]);
+  assert.equal((await download(id)).response.status, 404);
 });
 
 test('burn-after-read file: one retrieval, then row and R2 object are gone', async () => {
@@ -295,7 +304,7 @@ test('short-link salt lookups do not reveal which codes exist', async () => {
 });
 
 test('short links work for files too', async () => {
-  const sealed = await encryptFile(new File(['abc'], 'a.bin'), PASSWORD);
+  const sealed = await encryptFiles([new File(['abc'], 'a.bin')], PASSWORD);
   const auth = await authProof(PASSWORD, sealed.secret);
   const meta = { iv: sealed.iv, expiresIn: 3600, burnAfterRead: true, hasPassword: true, readTokenHash: access.readTokenHash, short: true, salt: sealed.secret, authHash: auth.hash };
   const up = await mf.dispatchFetch('https://paste.test/api/upload', { method: 'POST', body: sealed.ciphertext,
@@ -306,7 +315,7 @@ test('short links work for files too', async () => {
   const first = await post(`/api/short/${shortCode}`, { proof: auth.proof });
   assert.equal(first.status, 200);
   const info = metaOf(first);
-  assert.equal((await decryptFile(info.iv, await first.arrayBuffer(), info.salt, PASSWORD)).name, 'a.bin');
+  assert.equal((await decryptFiles(info.iv, await first.arrayBuffer(), info.salt, PASSWORD))[0].name, 'a.bin');
   assert.equal((await post(`/api/short/${shortCode}`, { proof: auth.proof })).status, 404);
 });
 

@@ -126,7 +126,14 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .file-row:focus-within .file-button { outline: 2px solid var(--accent); outline-offset: 2px; }
 .file-hint { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .file-result { padding: 28px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.file-info { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 44px; }
+.file-list li + li { border-top: 1px solid var(--line); }
+.file-list .text-button { flex-shrink: 0; }
+.composer .file-list { margin: 8px 26px 0; max-height: 222px; overflow-y: auto; }
+.composer .file-info { font-size: 12px; }
+.file-result .file-list { flex: 1 1 320px; min-width: 0; }
+.file-info { min-width: 0; font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 .short-toggle { margin-top: 14px; }
 .short-label { margin-top: 28px; }
 #shortBox .share-field { margin-top: 10px; }
