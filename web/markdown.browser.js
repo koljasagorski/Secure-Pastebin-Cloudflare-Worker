@@ -579,6 +579,27 @@ export function renderMarkdown(text, doc = document) {
 
 const longestTicks = text => (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0);
 
+// If the selection is all of a code block, the change that removes the lines around it, otherwise null.
+function unwrapBlock(value, start, end) {
+  let opening = null;
+  for (const fence of value.matchAll(/^(`{3,})(.*)$/gm)) {
+    if (!opening) {
+      if (!fence[2].includes('`')) opening = fence;
+      continue;
+    }
+    if (fence[1].length < opening[1].length || fence[2].trim()) continue;
+    const from = opening.index;
+    const first = from + opening[0].length + 1;
+    const last = fence.index - 1;
+    if (start === first && (end === last || end === last + 1)) {
+      const text = value.slice(first, last);
+      return { start: from, end: fence.index + fence[0].length, text, from, to: from + text.length };
+    }
+    opening = null;
+  }
+  return null;
+}
+
 // What a formatting button does with the selected text. The characters from start to end are replaced by `text`,
 // and then everything from `from` to `to` is selected.
 export function format(kind, value, start, end) {
@@ -599,6 +620,8 @@ export function format(kind, value, start, end) {
     return { start: first, end: last, text, from: end > start ? first : first + text.length, to: first + text.length };
   }
 
+  const block = kind === 'code' && unwrapBlock(value, start, end);
+  if (block) return block;
   let inner = value.slice(start, end);
   if (kind === 'code' && inner.includes('\n')) {
     inner = inner.replace(/\n$/, '');
@@ -615,7 +638,8 @@ export function format(kind, value, start, end) {
   end = start + inner.length;
   if (kind === 'link') {
     const address = /^[^\s<>]+$/.test(inner) && checkUrl(inner)?.host ? inner : '';
-    const label = address || !inner ? 'link text' : inner.replace(/[[\]]/g, '\\$&');
+    // An open bracket or a backslash at the end would keep the link text from ending where it should.
+    const label = address || !inner ? 'link text' : inner.replace(/\\.|[[\]\\]/gs, match => (match.length > 1 ? match : `\\${match}`));
     const target = /[()]/.test(address) ? `<${address}>` : address || 'https://';
     const text = `[${label}](${target})`;
     // The part that is still missing is selected: the text of the link or its address.
