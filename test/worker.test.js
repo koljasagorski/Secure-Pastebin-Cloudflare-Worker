@@ -245,6 +245,21 @@ test('burn-after-read file: one retrieval, then row and R2 object are gone', asy
   assert.equal(await (await mf.getR2Bucket('FILES')).get(id), null);
 });
 
+test('cleanup removes files that have no row, but not recent ones or files that still have one', async () => {
+  const bucket = await mf.getR2Bucket('FILES');
+  const worker = await mf.getWorker();
+  const { id } = await (await upload()).response.json();
+  const orphan = 'f'.repeat(32);
+  await bucket.put(orphan, 'ciphertext');
+  // A file this young may belong to an upload whose row is not written yet.
+  await worker.scheduled({ cron: '*/15 * * * *' });
+  assert.ok(await bucket.get(orphan));
+  await worker.scheduled({ cron: '*/15 * * * *', scheduledTime: new Date(Date.now() + 2 * 3600_000) });
+  assert.equal(await bucket.get(orphan), null);
+  assert.ok(await bucket.get(id));
+  assert.equal((await download(id)).response.status, 200);
+});
+
 test('file uploads accept only 1 hour, 1 day, and 48 hours and reject bad requests', async () => {
   assert.equal((await upload({ expiresIn: 172800 })).response.status, 201);
   for (const expiresIn of [604800, 2592000, 60]) assert.equal((await upload({ expiresIn })).response.status, 400);

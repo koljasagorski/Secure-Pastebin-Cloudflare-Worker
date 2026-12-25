@@ -15,6 +15,7 @@ const MAX_ATTEMPTS = 10; // Wrong passwords before a short link stops working.
 // The last PBKDF2 short link expires 30 days after the switch to Argon2id. From then on a fake
 // answer naming PBKDF2 would mark its code as unused.
 const LEGACY_KDF_END = Date.parse('2027-01-25T00:00:00Z');
+const ORPHAN_AGE = 3600_000; // An upload stores its file before its row, so younger files are left alone.
 const ID = /^[a-f0-9]{32}$/;
 const SHORT = /^[2-9a-hj-km-np-z]{6}$/;
 const SHORT_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
@@ -307,7 +308,7 @@ export default {
       return json({ error: 'Service temporarily unavailable' }, 503);
     }
   },
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
     // Expiration is enforced at read time; this removes inaccessible data in batches.
     // Files go first so an R2 failure leaves the row in place for the next run.
     const now = Date.now();
@@ -320,5 +321,19 @@ export default {
     }
     await env.DB.prepare("DELETE FROM pastes WHERE id IN (SELECT id FROM pastes WHERE kind = 'text' AND expires_at <= ? LIMIT 1000)")
       .bind(now).run();
+    // A file without a row is left behind when R2 fails to delete it after a one-time read or a failed upload.
+    // At most 20,000 files are checked per run.
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const list = await env.FILES.list({ limit: 1000, cursor });
+      const old = list.objects.filter(file => file.uploaded.getTime() < event.scheduledTime - ORPHAN_AGE).map(file => file.key);
+      if (old.length) {
+        const orphans = await env.DB.prepare('SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM pastes)')
+          .bind(JSON.stringify(old)).all<{ value: string }>();
+        if (orphans.results.length) await env.FILES.delete(orphans.results.map(row => row.value));
+      }
+      if (!list.truncated) break;
+      cursor = list.cursor;
+    }
   },
 } satisfies ExportedHandler<Env>;
