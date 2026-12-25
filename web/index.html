@@ -38,9 +38,19 @@
           <div class="composer">
             <div class="editor-heading">
               <label for="content">Your message</label>
+              <label id="markdownToggle" class="toggle-label" for="markdown"><span>Markdown</span><input id="markdown" type="checkbox" class="switch" aria-controls="formatBar"></label>
               <span id="byteCount" class="counter">0 / 64 KiB</span>
             </div>
+            <div id="formatBar" class="format-bar" role="group" aria-label="Formatting" hidden>
+              <button class="text-button" type="button" data-format="bold">Bold</button>
+              <button class="text-button" type="button" data-format="heading">Heading</button>
+              <button class="text-button" type="button" data-format="list">List</button>
+              <button class="text-button" type="button" data-format="link">Link</button>
+              <button class="text-button" type="button" data-format="code">Code</button>
+              <button id="previewBtn" class="text-button" type="button">Preview</button>
+            </div>
             <textarea id="content" dir="auto" placeholder="Write or paste your message here." aria-describedby="sizeHint" spellcheck="false" autocomplete="off"></textarea>
+            <div id="preview" class="decrypted-content markdown" role="region" aria-label="Preview" tabindex="0" hidden></div>
             <span id="sizeHint" class="sr-only">Maximum 64 KiB of text. Your message is encrypted before it is sent.</span>
             <div class="file-row">
               <input id="fileInput" class="sr-only" type="file" multiple aria-describedby="fileHint">
@@ -164,7 +174,8 @@
       </section>
 
       <section id="decryptView" class="message-view" aria-labelledby="messageTitle" hidden>
-        <div class="message-heading"><h2 id="messageTitle" tabindex="-1">Just for you.</h2><button id="copyMessageBtn" class="text-button" type="button">Copy message</button></div>
+        <div class="message-heading"><h2 id="messageTitle" tabindex="-1">Just for you.</h2><div class="message-actions"><button id="sourceBtn" class="text-button" type="button" hidden>Show source</button><button id="copyMessageBtn" class="text-button" type="button">Copy message</button></div></div>
+        <div id="renderedContent" class="decrypted-content markdown" role="region" aria-label="Message" tabindex="0" hidden></div>
         <div id="decryptedContent" class="decrypted-content" dir="auto"></div>
         <div id="fileResult" class="file-result" hidden>
           <ul id="openedFiles" class="file-list" aria-label="Received files"></ul>
@@ -205,6 +216,7 @@
     <div class="about-body">
       <h3>Encrypted before it leaves.</h3><p>Your browser encrypts the text. The server stores ciphertext; the key stays in the part of the link after #.</p>
       <h3>Files and short links.</h3><p>Attach up to 100 files, 100 MB in total. They are encrypted together in your browser, shared with one link, and deleted after at most 48 hours. With a password you also get a six-character short link.</p>
+      <h3>Formatting, if you want it.</h3><p>Switch on Markdown for headings, lists, links, tables, and code. The recipient sees the formatted text and can switch to the source. Format passwords as code, so that no character in them counts as formatting. HTML and images from a message are never loaded, and links show where they lead.</p>
       <h3>You choose how long.</h3><p>Set an expiry, or allow a single retrieval. One-time messages are deleted from active storage before decryption. Provider backups may retain earlier encrypted copies.</p>
       <h3>Share with care.</h3><p>Anyone with the full link can read the message unless you add a password. The recipient can save it. You still trust this website’s code, your browser, and your device.</p>
       <a class="text-link" href="https://github.com/koljasagorski/Secure-Pastebin-Cloudflare-Worker#encryption-and-privacy" target="_blank" rel="noopener noreferrer">Read the security details <span aria-hidden="true">↗</span></a>

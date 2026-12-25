@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encrypt, decrypt, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT } from '../web/crypto.browser.js';
+import { encrypt, decrypt, readMessage, textLimit, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT } from '../web/crypto.browser.js';
 
 test('AES-GCM roundtrip preserves whitespace, Unicode, and code literally', async () => {
   const text = '  <script>alert("x")</script>\nمرحبا 👋\n\t  ';
@@ -10,6 +10,20 @@ test('AES-GCM roundtrip preserves whitespace, Unicode, and code literally', asyn
   assert.deepEqual(parseFragment('#' + 'a'.repeat(32) + ':' + encrypted.secret), {
     id: 'a'.repeat(32), secret: encrypted.secret, hasPassword: false,
   });
+});
+
+test('Markdown is marked inside the encrypted text, which stays the same', async () => {
+  const text = '\n# Grüße\n';
+  for (const markdown of [true, false]) {
+    const { encryptedData, secret } = await encrypt(text, null, markdown);
+    assert.deepEqual(Object.keys(encryptedData), ['version', 'iv', 'data']);
+    assert.deepEqual(readMessage(await decrypt(encryptedData, secret)), { text, markdown });
+    // The mark counts towards the limit, so the server accepts every message the browser creates.
+    const longest = await encrypt('x'.repeat(textLimit(markdown)), null, markdown);
+    assert.equal(decode(longest.encryptedData.data).length, MAX_PLAINTEXT + 16);
+    await assert.rejects(encrypt('x'.repeat(textLimit(markdown) + 1), null, markdown), /64 KiB/);
+    await assert.rejects(encrypt(' \n', null, markdown), /enter content/);
+  }
 });
 
 test('password-derived encryption rejects wrong password and allows retry', async () => {

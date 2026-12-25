@@ -2,6 +2,10 @@ import { argon2idAsync } from './argon2.browser.js';
 import { WORDS } from './words.browser.js';
 
 export const MAX_PLAINTEXT = 65536;
+// Marks a message as Markdown. It is encrypted with the text, so the server cannot tell. Text from the page
+// contains no carriage returns, so no other message starts like this.
+const MARKDOWN = '\rmarkdown\n';
+export const textLimit = markdown => MAX_PLAINTEXT - (markdown ? MARKDOWN.length : 0);
 // Passwords use Argon2id (RFC 9106): 64 MiB of memory, 3 passes. Links created before that
 // used PBKDF2. They still open and have all expired 30 days after the switch (2027-01-25).
 export const KDF = 'argon2id';
@@ -93,7 +97,7 @@ async function openKey(secret, password, kdf) {
 }
 
 // Proves knowledge of the password to the server without revealing it or the encryption key.
-// It uses a separate PBKDF2 domain, so it cannot be turned into the AES key. The server stores only its SHA-256.
+// Both are derived separately, so the proof cannot be turned into the AES key. The server stores only its SHA-256.
 export async function authProof(password, salt, kdf = KDF) {
   if (kdf === KDF) {
     const bits = await crypto.subtle.deriveBits(hkdf('short-link-auth'), await master(password, decode(salt)), 256);
@@ -110,8 +114,8 @@ export async function authProof(password, salt, kdf = KDF) {
   return { proof: encode(proof), hash: encode(await crypto.subtle.digest('SHA-256', proof)) };
 }
 
-export async function encrypt(text, password = null) {
-  const bytes = new TextEncoder().encode(text);
+export async function encrypt(text, password = null, markdown = false) {
+  const bytes = new TextEncoder().encode(markdown ? MARKDOWN + text : text);
   if (!text.trim()) throw new Error('Please enter content to encrypt');
   if (bytes.length > MAX_PLAINTEXT) throw new Error('Message exceeds the 64 KiB limit');
   const { secret, key } = await newKey(password);
@@ -184,4 +188,10 @@ export async function decrypt(envelope, secret, password = null, kdf = KDF) {
   const key = await openKey(secret, password, kdf);
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv) }, key, decode(envelope.data));
   return new TextDecoder('utf-8', { fatal: true }).decode(data);
+}
+
+// Separates the text of a decrypted message from the mark that it is Markdown.
+export function readMessage(plaintext) {
+  const markdown = plaintext.startsWith(MARKDOWN);
+  return { text: markdown ? plaintext.slice(MARKDOWN.length) : plaintext, markdown };
 }
