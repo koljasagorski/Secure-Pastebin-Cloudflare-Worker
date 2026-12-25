@@ -12,6 +12,9 @@ const MAX_CIPHERTEXT = 65536 + 16;
 const MAX_UPLOAD = 100_000_000; // Workers request body limit on Free/Pro; files are sent in one request.
 const MAX_META = 2048;
 const MAX_ATTEMPTS = 10; // Wrong passwords before a short link stops working.
+// The last PBKDF2 short link expires 30 days after the switch to Argon2id. From then on a fake
+// answer naming PBKDF2 would mark its code as unused.
+const LEGACY_KDF_END = Date.parse('2027-01-25T00:00:00Z');
 const ID = /^[a-f0-9]{32}$/;
 const SHORT = /^[2-9a-hj-km-np-z]{6}$/;
 const SHORT_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
@@ -216,7 +219,7 @@ async function read(request: Request, env: Env, ctx: ExecutionContext, short: bo
       if (!secret) throw new Error('missing server secret');
       const hmac = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret.value), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
       const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(key)));
-      return json(row ?? { salt: toBase64Url(mac.subarray(0, 16)), kdf: mac[16] & 1 ? 'pbkdf2' : 'argon2id' });
+      return json(row ?? { salt: toBase64Url(mac.subarray(0, 16)), kdf: Date.now() < LEGACY_KDF_END && mac[16] & 1 ? 'pbkdf2' : 'argon2id' });
     }
     // Step 2: only a matching proof releases or burns anything. Wrong guesses leave the paste untouched.
     if (!base64Bytes(body.proof, 32, 32)) throw new HttpError(400, 'Invalid proof');
