@@ -1,11 +1,11 @@
-import { encrypt, decrypt, encryptFile, decryptFile, authProof, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT, MAX_FILE } from '/crypto.js';
+import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT } from '/crypto.js';
 
 const $ = id => document.getElementById(id);
 const views = ['createView', 'resultBox', 'openView', 'passwordPrompt', 'decryptView'];
 let link = null;
 let pendingData = null;
-let selectedFile = null;
-let openedFile = null;
+let selectedFiles = [];
+let openedFiles = [];
 let copyTimer;
 let viewVersion = 0;
 
@@ -26,21 +26,52 @@ function clearError() {
 function formatSize(bytes) {
   return bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
+function totalSize(files) {
+  return files.reduce((sum, file) => sum + file.size, 0);
+}
+// File names are untrusted: they are only ever set as text.
+function fileRow(name, size, action, onClick) {
+  const row = document.createElement('li');
+  const info = document.createElement('span');
+  info.className = 'file-info';
+  info.dir = 'auto';
+  info.textContent = `${name} · ${formatSize(size)}`;
+  row.append(info);
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'text-button';
+    button.textContent = action;
+    button.setAttribute('aria-label', `${action} ${name}`);
+    button.addEventListener('click', onClick);
+    row.append(button);
+  }
+  return row;
+}
 function updateFileMode() {
-  const file = Boolean(selectedFile);
+  const file = selectedFiles.length > 0;
   $('content').disabled = file;
   $('clearFileBtn').hidden = !file;
-  $('fileLabel').textContent = file ? 'Choose another file' : 'Attach a file instead';
-  $('fileHint').textContent = file ? `${selectedFile.name} · ${formatSize(selectedFile.size)}` : 'Up to 100 MB, kept for at most 48 hours.';
+  $('fileLabel').textContent = file ? 'Add more files' : 'Attach files instead';
+  $('fileHint').textContent = file
+    ? `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} selected`
+    : 'Up to 100 MB in total, kept for at most 48 hours.';
+  $('selectedFiles').hidden = !file;
+  $('selectedFiles').replaceChildren(...selectedFiles.map(item => fileRow(item.name, item.size, 'Remove', () => {
+    selectedFiles = selectedFiles.filter(other => other !== item);
+    clearError();
+    updateFileMode();
+    $('fileInput').focus();
+  })));
   // Files are kept for at most 48 hours.
   for (const option of document.querySelectorAll('#expiresIn [data-text-only]')) option.hidden = option.disabled = file;
   if ($('expiresIn').selectedOptions[0]?.disabled) $('expiresIn').value = '86400';
   updateSize();
 }
 function updateSize() {
-  if (selectedFile) {
-    $('byteCount').textContent = `${formatSize(selectedFile.size)} / 100 MB`;
-    $('byteCount').classList.toggle('over-limit', selectedFile.size > MAX_FILE);
+  if (selectedFiles.length) {
+    $('byteCount').textContent = `${formatSize(totalSize(selectedFiles))} / 100 MB`;
+    $('byteCount').classList.remove('over-limit');
     return;
   }
   const bytes = new TextEncoder().encode($('content').value).length;
@@ -64,8 +95,8 @@ async function api(path, body) {
   return data;
 }
 
-// One request for the whole file. XMLHttpRequest is used only because fetch cannot report upload progress.
-function uploadFile(ciphertext, meta, onProgress) {
+// One request for all files. XMLHttpRequest is used only because fetch cannot report upload progress.
+function uploadFiles(ciphertext, meta, onProgress) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('POST', '/api/upload');
@@ -76,7 +107,7 @@ function uploadFile(ciphertext, meta, onProgress) {
       let data = {};
       try { data = JSON.parse(request.responseText); } catch { /* Non-JSON edge errors fall through. */ }
       if (request.status === 201) resolve(data);
-      else reject(new Error(request.status === 413 ? 'File exceeds the 100 MB limit' : data.error || 'Upload failed'));
+      else reject(new Error(request.status === 413 ? 'The files exceed the 100 MB limit' : data.error || 'Upload failed'));
     };
     request.onerror = () => reject(new Error('Upload failed. Check your connection and try again.'));
     request.send(ciphertext);
@@ -85,18 +116,22 @@ function uploadFile(ciphertext, meta, onProgress) {
 
 $('content').addEventListener('input', updateSize);
 $('fileInput').addEventListener('change', () => {
-  selectedFile = $('fileInput').files[0] ?? null;
+  // Each selection adds to the list. Picking the same file twice keeps one copy.
+  const same = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+  const added = [...$('fileInput').files].filter(file => !selectedFiles.some(other => same(file, other)));
+  $('fileInput').value = '';
   clearError();
-  if (selectedFile && selectedFile.size > MAX_FILE) {
-    showError('File exceeds the 100 MB limit');
-    selectedFile = null;
-    $('fileInput').value = '';
-  }
+  if (!added.length) return;
+  try {
+    const files = [...selectedFiles, ...added];
+    checkFiles(files);
+    selectedFiles = files;
+  } catch (error) { showError(`${error.message}. The new selection was not added.`); }
   updateFileMode();
 });
 $('clearFileBtn').addEventListener('click', () => {
-  selectedFile = null;
-  $('fileInput').value = '';
+  selectedFiles = [];
+  clearError();
   updateFileMode();
   $('fileInput').focus();
 });
@@ -122,12 +157,12 @@ $('createView').addEventListener('submit', async event => {
     short: $('enablePassword').checked && $('enableShort').checked,
   };
   const text = $('content').value;
-  const file = selectedFile;
+  const files = selectedFiles;
   $('createFields').disabled = true;
   $('createView').setAttribute('aria-busy', 'true');
   $('btnText').textContent = 'Encrypting…';
   try {
-    const encrypted = file ? await encryptFile(file, options.password) : await encrypt(text, options.password);
+    const encrypted = files.length ? await encryptFiles(files, options.password) : await encrypt(text, options.password);
     const access = await createReadToken();
     if (currentVersion !== viewVersion) return;
     $('btnText').textContent = 'Creating link…';
@@ -142,8 +177,8 @@ $('createView').addEventListener('submit', async event => {
       readTokenHash: access.readTokenHash,
       ...(proof ? { short: true, salt: encrypted.secret, authHash: proof.hash } : {}),
     };
-    const result = file
-      ? await uploadFile(encrypted.ciphertext, { ...shared, iv: encrypted.iv }, fraction => {
+    const result = files.length
+      ? await uploadFiles(encrypted.ciphertext, { ...shared, iv: encrypted.iv }, fraction => {
         $('btnText').textContent = `Uploading… ${Math.round(fraction * 100)}%`;
       })
       : await api('/api/create', { ...shared, encryptedData: encrypted.encryptedData });
@@ -159,10 +194,10 @@ $('createView').addEventListener('submit', async event => {
     $('content').value = '';
     $('passwordInput').value = '';
     $('enableShort').checked = false;
-    selectedFile = null;
-    $('fileInput').value = '';
+    selectedFiles = [];
     updateFileMode();
-    setView('resultBox', 'Ready to share.', file ? 'Your file is encrypted. The next step is yours.' : 'Your message is encrypted. The next step is yours.');
+    const subject = files.length > 1 ? 'Your files are' : files.length ? 'Your file is' : 'Your message is';
+    setView('resultBox', 'Ready to share.', `${subject} encrypted. The next step is yours.`);
     $('resultTitle').focus();
   } catch (error) { if (currentVersion === viewVersion) showError(error.message); }
   finally {
@@ -178,21 +213,24 @@ async function reveal(password = null) {
   // Short links carry no key. Their salt comes from the server and the password does the rest.
   const secret = currentLink.short ? currentData.salt : currentLink.secret;
   const plaintext = currentData.file ? null : await decrypt(currentData.data, secret, password);
-  const opened = currentData.file ? await decryptFile(currentData.iv, currentData.bytes, secret, password) : null;
+  const opened = currentData.file ? await decryptFiles(currentData.iv, currentData.bytes, secret, password) : null;
   // A fragment change during decryption must not reveal a previous message.
   if (link !== currentLink || pendingData !== currentData) return;
   $('decryptedContent').hidden = Boolean(opened);
   $('copyMessageBtn').hidden = Boolean(opened);
   $('fileResult').hidden = !opened;
-  openedFile = opened;
-  if (opened) $('fileInfo').textContent = `${opened.name} · ${formatSize(opened.data.length)}`;
-  else $('decryptedContent').textContent = plaintext;
+  openedFiles = opened ?? [];
+  const several = openedFiles.length > 1;
+  $('openedFiles').replaceChildren(...openedFiles.map(file =>
+    fileRow(file.name, file.data.length, several && 'Download', () => download(file))));
+  $('downloadLabel').textContent = several ? `Download all ${openedFiles.length} files` : 'Download file';
+  if (!opened) $('decryptedContent').textContent = plaintext;
   $('burnNotice').hidden = !currentData.burnAfterRead;
   $('decryptPassword').value = '';
   pendingData = null;
   link = null;
   history.replaceState(null, '', '/');
-  setView('decryptView', opened ? 'A file for you.' : 'A note for you.', 'Decrypted here, in your browser.');
+  setView('decryptView', several ? 'Files for you.' : opened ? 'A file for you.' : 'A note for you.', 'Decrypted here, in your browser.');
   $('messageTitle').focus();
 }
 
@@ -280,17 +318,20 @@ for (const [button, field, label] of [['copyBtn', 'shareUrl', 'Copy link'], ['co
     }
   });
 }
-$('downloadBtn').addEventListener('click', () => {
-  if (!openedFile) return;
+function download(file) {
   // octet-stream makes the browser save the file instead of rendering it.
-  const url = URL.createObjectURL(new Blob([openedFile.data], { type: 'application/octet-stream' }));
+  const url = URL.createObjectURL(new Blob([file.data], { type: 'application/octet-stream' }));
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = openedFile.name.replace(/[\\/:*?"<>|]/g, '_') || 'file';
+  anchor.download = file.name.replace(/[\\/:*?"<>|]/g, '_') || 'file';
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+$('downloadBtn').addEventListener('click', () => {
+  // Some browsers drop downloads that start at the same moment.
+  openedFiles.forEach((file, index) => setTimeout(() => download(file), index * 250));
 });
 $('copyMessageBtn').addEventListener('click', async () => {
   try {
@@ -306,7 +347,8 @@ function openFragment() {
   viewVersion++;
   clearError();
   pendingData = null;
-  openedFile = null;
+  openedFiles = [];
+  $('openedFiles').replaceChildren();
   link = null;
   for (const id of ['content', 'passwordInput', 'shareUrl', 'shortUrl']) $(id).value = '';
   $('decryptedContent').textContent = '';
@@ -336,7 +378,8 @@ openFragment();
 window.addEventListener('pagehide', () => {
   viewVersion++;
   pendingData = null;
-  openedFile = null;
+  openedFiles = [];
+  $('openedFiles').replaceChildren();
   link = null;
   for (const id of ['content', 'passwordInput', 'decryptPassword', 'shareUrl', 'shortUrl']) $(id).value = '';
   $('decryptedContent').textContent = '';

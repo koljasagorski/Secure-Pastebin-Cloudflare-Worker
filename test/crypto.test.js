@@ -71,18 +71,50 @@ test('v3 links carry an independent read token and only its SHA-256 digest is st
   assert.throws(() => parseFragment('x'.repeat(257)));
 });
 
-test('file encryption keeps name, type, and bytes; password and wrong key behave', async () => {
-  const { encryptFile, decryptFile } = await import('../web/crypto.browser.js');
+test('file encryption keeps names, types, and bytes; password and wrong key behave', async () => {
+  const { encryptFiles, decryptFiles } = await import('../web/crypto.browser.js');
   const bytes = new Uint8Array(70000);
   for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
-  const sealed = await encryptFile(new File([bytes], 'rändom.bin', { type: 'application/x-test' }));
-  const opened = await decryptFile(sealed.iv, sealed.ciphertext, sealed.secret);
-  assert.equal(opened.name, 'rändom.bin');
-  assert.equal(opened.type, 'application/x-test');
-  assert.deepEqual(opened.data, bytes);
-  const locked = await encryptFile(new File(['x'], 'x'), 'a long enough password');
-  assert.equal((await decryptFile(locked.iv, locked.ciphertext, locked.secret, 'a long enough password')).name, 'x');
-  await assert.rejects(decryptFile(locked.iv, locked.ciphertext, locked.secret, 'another long password'));
-  await assert.rejects(encryptFile(new File([], 'empty')));
-  await assert.rejects(encryptFile(new File(['x'], 'x'), 'short'));
+  const sealed = await encryptFiles([
+    new File([bytes], 'rändom.bin', { type: 'application/x-test' }), new File(['two'], 'same'), new File(['three'], 'same'),
+  ]);
+  const [first, ...rest] = await decryptFiles(sealed.iv, sealed.ciphertext, sealed.secret);
+  assert.equal(first.name, 'rändom.bin');
+  assert.equal(first.type, 'application/x-test');
+  assert.deepEqual(first.data, bytes);
+  assert.deepEqual(rest.map(file => [file.name, new TextDecoder().decode(file.data)]), [['same', 'two'], ['same', 'three']]);
+  const locked = await encryptFiles([new File(['x'], 'x')], 'a long enough password');
+  assert.equal((await decryptFiles(locked.iv, locked.ciphertext, locked.secret, 'a long enough password'))[0].name, 'x');
+  await assert.rejects(decryptFiles(locked.iv, locked.ciphertext, locked.secret, 'another long password'));
+  await assert.rejects(encryptFiles([new File(['x'], 'x')], 'short'));
+});
+
+test('file selections are limited in count and total size, and empty files are named', async () => {
+  const { checkFiles, encryptFiles, MAX_FILES, MAX_FILE_BYTES } = await import('../web/crypto.browser.js');
+  const file = size => ({ name: 'x', type: '', size });
+  checkFiles(Array(MAX_FILES).fill(file(1)));
+  checkFiles([file(MAX_FILE_BYTES - 1), file(1)]);
+  assert.throws(() => checkFiles([]), /at least one/);
+  assert.throws(() => checkFiles(Array(MAX_FILES + 1).fill(file(1))), /at most/);
+  assert.throws(() => checkFiles([file(MAX_FILE_BYTES), file(1)]), /100 MB/);
+  await assert.rejects(encryptFiles([new File(['x'], 'x'), new File([], 'blank.txt')]), /blank\.txt/);
+  // The metadata pushes this one over the request limit.
+  await assert.rejects(encryptFiles([new File([new Uint8Array(MAX_FILE_BYTES)], 'x')]), /100 MB/);
+});
+
+test('single-file links from before multi-file support still open; inconsistent sizes are rejected', async () => {
+  const { decryptFiles, encode } = await import('../web/crypto.browser.js');
+  const seal = async (meta, content) => {
+    const json = new TextEncoder().encode(JSON.stringify(meta));
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt']);
+    const plain = await new Blob([new Uint8Array([0, 0, 0, json.length]), json, content]).arrayBuffer();
+    return [encode(iv), await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain), encode(secret)];
+  };
+  const [old] = await decryptFiles(...await seal({ name: 'old.txt', type: 'text/plain', size: 3 }, 'abc'));
+  assert.equal(old.name, 'old.txt');
+  assert.equal(new TextDecoder().decode(old.data), 'abc');
+  for (const size of [2, 4, -1, '3']) await assert.rejects(decryptFiles(...await seal({ files: [{ name: 'x', type: '', size }] }, 'abc')), /Invalid file/);
+  await assert.rejects(decryptFiles(...await seal({ files: [] }, '')), /Invalid file/);
 });

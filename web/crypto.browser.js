@@ -1,9 +1,12 @@
 export const MAX_PLAINTEXT = 65536;
 export const ITERATIONS = 600000;
-// Cloudflare Workers accept at most 100 MB per request on Free/Pro, so a file goes up in one request.
+// Cloudflare Workers accept at most 100 MB per request on Free/Pro, so all files go up together in one request.
 export const MAX_REQUEST = 100_000_000;
-const META_RESERVE = 2048;
-export const MAX_FILE = MAX_REQUEST - 4 - META_RESERVE - 16;
+export const MAX_FILES = 100;
+const GCM_TAG = 16;
+// The metadata counts towards the limit too; encryptFiles checks the exact size.
+export const MAX_FILE_BYTES = MAX_REQUEST - GCM_TAG - 4;
+const TOO_LARGE = 'The files exceed the 100 MB limit';
 
 export function encode(bytes) {
   let raw = '';
@@ -69,30 +72,47 @@ export async function encrypt(text, password = null) {
   return { encryptedData: { version: 2, iv: encode(iv), data: encode(data) }, secret: encode(secret), hasPassword: password !== null };
 }
 
-// File layout before encryption: 4-byte big-endian metadata length, metadata JSON, file bytes.
-// The name and type are therefore encrypted together with the content.
-export async function encryptFile(file, password = null) {
-  if (!file.size) throw new Error('The file is empty');
-  if (file.size > MAX_FILE) throw new Error('File exceeds the 100 MB limit');
+// Throws a readable message if the files cannot be sent together.
+export function checkFiles(files) {
+  if (!files.length) throw new Error('Choose at least one file');
+  if (files.length > MAX_FILES) throw new Error(`Choose at most ${MAX_FILES} files`);
+  const empty = files.find(file => !file.size);
+  if (empty) throw new Error(`The file “${empty.name}” is empty`);
+  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_FILE_BYTES) throw new Error(TOO_LARGE);
+}
+
+// Layout before encryption: 4-byte big-endian metadata length, metadata JSON, then the bytes of all files in order.
+// Names, types, sizes, and the number of files are therefore encrypted together with the content.
+export async function encryptFiles(files, password = null) {
+  checkFiles(files);
   const meta = new TextEncoder().encode(JSON.stringify({
-    name: file.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255) || 'file',
-    type: file.type.slice(0, 127), size: file.size,
+    files: files.map(file => ({
+      name: file.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255) || 'file',
+      type: file.type.slice(0, 127), size: file.size,
+    })),
   }));
-  if (meta.length > META_RESERVE) throw new Error('The file name is too long');
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, meta.length);
+  const bundle = new Blob([length, meta, ...files]);
+  if (bundle.size + GCM_TAG > MAX_REQUEST) throw new Error(TOO_LARGE);
   const { secret, key } = await newKey(password);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, await new Blob([length, meta, file]).arrayBuffer());
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, await bundle.arrayBuffer());
   return { iv: encode(iv), ciphertext, secret: encode(secret), hasPassword: password !== null };
 }
 
-export async function decryptFile(iv, ciphertext, secret, password = null) {
+export async function decryptFiles(iv, ciphertext, secret, password = null) {
   const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(iv) }, await openKey(secret, password), ciphertext));
-  const length = new DataView(plain.buffer).getUint32(0);
-  if (length > META_RESERVE || 4 + length > plain.length) throw new Error('Invalid file');
-  const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain.subarray(4, 4 + length)));
-  return { name: String(meta.name), type: String(meta.type), data: plain.subarray(4 + length) };
+  let offset = 4 + new DataView(plain.buffer).getUint32(0);
+  if (offset > plain.length) throw new Error('Invalid file');
+  const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain.subarray(4, offset)));
+  // Links created before multi-file support hold the metadata of their only file at the top level.
+  const files = (meta.files ?? [meta]).map(({ name, type, size }) => {
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > plain.length) throw new Error('Invalid file');
+    return { name: String(name), type: String(type), data: plain.subarray(offset, offset += size) };
+  });
+  if (!files.length || offset !== plain.length) throw new Error('Invalid file');
+  return files;
 }
 
 export function parseFragment(fragment) {
