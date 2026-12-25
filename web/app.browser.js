@@ -1,12 +1,12 @@
-import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, forgetPassword, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT, KDF, LEGACY_KDF } from '/crypto.js';
+import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, createPassphrase, forgetPassword, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT, KDF } from '/crypto.js';
 
 const $ = id => document.getElementById(id);
 const views = ['createView', 'resultBox', 'openView', 'passwordPrompt', 'decryptView'];
 let link = null;
 let pendingData = null;
 let selectedFiles = [];
+let suggested = '';
 let openedFiles = [];
-let copyTimer;
 let viewVersion = 0;
 
 function setView(view, title, description) {
@@ -141,8 +141,19 @@ $('skipLink').addEventListener('click', event => {
 $('enablePassword').addEventListener('change', () => {
   $('passwordWrapper').hidden = !$('enablePassword').checked;
   if ($('enablePassword').checked) $('passwordInput').focus();
-  else { $('passwordInput').value = ''; $('enableShort').checked = false; }
+  else { $('passwordInput').value = ''; $('enableShort').checked = false; showSuggestion(''); }
 });
+// The suggested passphrase is readable, so the sender can pass it on. Typing a password discards it.
+function showSuggestion(passphrase) {
+  suggested = passphrase;
+  $('suggestion').textContent = passphrase;
+  $('suggestion').hidden = !passphrase;
+}
+$('suggestBtn').addEventListener('click', () => {
+  showSuggestion(createPassphrase());
+  $('passwordInput').value = suggested;
+});
+$('passwordInput').addEventListener('input', () => showSuggestion(''));
 
 $('createView').addEventListener('submit', async event => {
   event.preventDefault();
@@ -174,7 +185,7 @@ $('createView').addEventListener('submit', async event => {
       burnAfterRead: options.burnAfterRead,
       hasPassword: encrypted.hasPassword,
       readTokenHash: access.readTokenHash,
-      ...(proof ? { short: true, salt: encrypted.secret, authHash: proof.hash } : {}),
+      ...(proof ? { short: true, kdf: KDF, salt: encrypted.secret, authHash: proof.hash } : {}),
     };
     const result = files.length
       ? await uploadFiles(encrypted.ciphertext, { ...shared, iv: encrypted.iv }, fraction => {
@@ -189,6 +200,9 @@ $('createView').addEventListener('submit', async event => {
       dateStyle: 'medium', timeStyle: 'short',
     });
     $('readingMode').textContent = options.burnAfterRead ? 'One-time retrieval' : 'Until the link expires';
+    $('passphraseBox').hidden = !suggested;
+    $('sharePassphrase').value = suggested;
+    showSuggestion('');
     $('passwordNotice').hidden = !encrypted.hasPassword;
     $('content').value = '';
     $('passwordInput').value = '';
@@ -245,10 +259,10 @@ $('openBtn').addEventListener('click', async () => {
   try {
     // Never retrieve ciphertext on page load: link previews must not burn a paste.
     if (currentLink.short) {
-      // Short links first fetch only the public salt. The message is released after the password proof.
-      const { salt } = await api(`/api/short/${currentLink.short}`, {});
+      // Short links first fetch only the public salt and derivation method. The message is released after the password proof.
+      const { salt, kdf } = await api(`/api/short/${currentLink.short}`, {});
       if (link !== currentLink) return;
-      pendingData = { locked: true, salt };
+      pendingData = { locked: true, salt, kdf };
       history.replaceState(null, '', '/');
       setView('passwordPrompt');
       $('decryptPassword').focus();
@@ -285,23 +299,19 @@ $('unlockForm').addEventListener('submit', async event => {
     const password = $('decryptPassword').value;
     if (pendingData.locked) {
       // A wrong password fails here and leaves the message untouched on the server.
-      // Short links created before Argon2id carry a PBKDF2 proof, so that is tried second.
-      const { salt } = pendingData;
-      let data;
-      for (const kdf of [KDF, LEGACY_KDF]) {
-        const { proof } = await authProof(password, salt, kdf);
-        data = await api(`/api/short/${currentLink.short}`, { proof }).catch(error => {
-          if (kdf === LEGACY_KDF) throw error;
-        });
-        if (data) { data.kdf = kdf; break; }
-      }
+      // After ten wrong passwords the server locks the short link.
+      const { salt, kdf } = pendingData;
+      const { proof } = await authProof(password, salt, kdf);
+      const data = await api(`/api/short/${currentLink.short}`, { proof });
       if (link !== currentLink) return;
-      pendingData = data;
+      pendingData = { ...data, kdf };
     }
     await reveal(password);
   } catch {
     if (link !== currentLink) return;
-    $('passwordError').textContent = 'That password didn’t unlock the message, or it has expired. Check with the sender and try again in this tab.';
+    $('passwordError').textContent = currentLink.short && pendingData?.locked
+      ? 'That password didn’t unlock the message, or it is no longer available. Short links stop working after ten wrong passwords. Ask the sender for the full link if you are sure the password is right.'
+      : 'That password didn’t unlock the message. Check with the sender and try again in this tab.';
     $('passwordError').hidden = false;
     $('decryptPassword').setAttribute('aria-invalid', 'true');
     $('decryptPassword').focus();
@@ -313,18 +323,23 @@ $('unlockForm').addEventListener('submit', async event => {
   }
 });
 
-for (const [button, field, label] of [['copyBtn', 'shareUrl', 'Copy link'], ['copyShortBtn', 'shortUrl', 'Copy short link']]) {
+for (const [button, field, label, copied] of [
+  ['copyBtn', 'shareUrl', 'Copy link', 'Link copied. Ready to send.'],
+  ['copyShortBtn', 'shortUrl', 'Copy short link', 'Short link copied. Ready to send.'],
+  ['copyPassphraseBtn', 'sharePassphrase', 'Copy passphrase', 'Passphrase copied. Send it separately from the link.'],
+]) {
+  let copyTimer;
   $(button).addEventListener('click', async () => {
     clearTimeout(copyTimer);
     try {
       await navigator.clipboard.writeText($(field).value);
       $(button).textContent = 'Copied';
-      $('copyStatus').textContent = 'Link copied. Ready to send.';
+      $('copyStatus').textContent = copied;
       copyTimer = setTimeout(() => { $(button).textContent = label; }, 2500);
     } catch {
       $(field).focus();
       $(field).select();
-      $('copyStatus').textContent = 'Copy the selected link manually. Clipboard access is unavailable.';
+      $('copyStatus').textContent = 'Copy the selected text manually. Clipboard access is unavailable.';
     }
   });
 }
@@ -360,7 +375,8 @@ function openFragment() {
   openedFiles = [];
   $('openedFiles').replaceChildren();
   link = null;
-  for (const id of ['content', 'passwordInput', 'shareUrl', 'shortUrl']) $(id).value = '';
+  for (const id of ['content', 'passwordInput', 'shareUrl', 'shortUrl', 'sharePassphrase']) $(id).value = '';
+  showSuggestion('');
   $('decryptedContent').textContent = '';
   $('decryptPassword').value = '';
   $('passwordError').hidden = true;
@@ -392,7 +408,8 @@ window.addEventListener('pagehide', () => {
   openedFiles = [];
   $('openedFiles').replaceChildren();
   link = null;
-  for (const id of ['content', 'passwordInput', 'decryptPassword', 'shareUrl', 'shortUrl']) $(id).value = '';
+  for (const id of ['content', 'passwordInput', 'decryptPassword', 'shareUrl', 'shortUrl', 'sharePassphrase']) $(id).value = '';
+  showSuggestion('');
   $('decryptedContent').textContent = '';
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

@@ -19,6 +19,7 @@ This is a small, unaudited browser-encrypted paste service. Security fixes and t
 - Anyone with the ID and read token can consume a one-time message before its intended recipient, even without the password. Burn happens before decryption, so interrupted delivery may make the message unrecoverable.
 - Recipients can copy plaintext. Expiration/deletion cannot recall previously downloaded data. Cloudflare D1 Time Travel and other provider backups may retain encrypted copies.
 - Old v2 messages do not have a read token. They remain compatible and retain their original ID-only retrieval behavior until expiration. Newly created messages always require a token.
+- A short link stops working after ten wrong passwords in a row. Anyone who knows its code can trigger that on purpose; the full link keeps working.
 - The provider can see network metadata. Local rate limiting is approximate and per Cloudflare location, so distributed abuse and resource exhaustion remain possible.
 
 ## Implementation references
