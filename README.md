@@ -29,7 +29,7 @@ Whitespace, code, and Unicode text are preserved. Message text is displayed as t
 ## Encryption and privacy
 
 - Encryption and decryption use the browser's Web Crypto API: **AES-256-GCM**, a fresh 12-byte IV, and a 256-bit key.
-- Without a password, the browser generates a random key. With a password, **PBKDF2-HMAC-SHA-256 with 600,000 iterations** derives the key from a random 16-byte salt.
+- Without a password, the browser generates a random key. With a password, **Argon2id** (64 MiB of memory, 3 passes) derives the key from a random 16-byte salt.
 - The key, or password salt, stays in the URL fragment after `#`. Browsers do not include that fragment in HTTP requests. Passwords and plaintext are never submitted by the application.
 - New links also contain an **independent random 256-bit read token**. Creation sends only its SHA-256 digest. Retrieval sends the token in the POST body over HTTPS; the server checks its digest within the same SQL statement that reads or deletes the message. Knowing the ID or stored digest is insufficient to retrieve or consume a new message. The read token is separate from the encryption key and cannot decrypt the content.
 - Cloudflare D1 stores ciphertext (files: R2 does, D1 keeps only the IV), a random ID, creation/expiration timestamps, the password/burn flags, and the read-token digest. The production database uses Cloudflare's EU jurisdiction.
@@ -60,7 +60,7 @@ AES-GCM already provides authenticated encryption. The password KDF uses the [OW
 
 ## Local development
 
-Use Node.js 22 or newer and npm. The repository pins development tools in `package-lock.json`; the Worker has no third-party runtime dependencies.
+Use Node.js 22 or newer and npm. The repository pins development tools in `package-lock.json`; the Worker has no third-party runtime dependencies. The browser ships one: the Argon2id implementation from `@noble/hashes`, bundled from the pinned package into `web/argon2.browser.js` on install and before each build (`npm run vendor`).
 
 ```sh
 npm ci
@@ -130,6 +130,7 @@ Creation is limited to 10 requests/minute and retrieval to 60 requests/minute pe
 ```text
 src/worker.ts             HTTP API, security headers, D1 storage, cleanup
 web/                     HTML, CSS, browser application and crypto
+scripts/                 Entry point for the bundled Argon2id implementation
 web/fonts/               Self-hosted DM Sans and its OFL license
 migrations/              Versioned D1 schema
 worker-configuration.d.ts Generated platform/binding types

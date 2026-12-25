@@ -24,7 +24,7 @@ This is a small, unaudited browser-encrypted paste service. Security fixes and t
 ## Implementation references
 
 - AES-GCM: 256-bit key, fresh 96-bit IV, 128-bit authentication tag. Random-key messages use a new key per message.
-- Password mode: PBKDF2-HMAC-SHA-256, 600,000 iterations, fresh 128-bit salt; minimum 12 characters. A minimum length alone does not guarantee a strong password.
+- Password mode: Argon2id (RFC 9106; 64 MiB, 3 passes, 1 lane) with a fresh 128-bit salt, then HKDF-SHA-256 to separate the AES key from the short-link proof; minimum 12 characters. Links created before 2026-12-25 use PBKDF2-HMAC-SHA-256 with 600,000 iterations and still open until they expire. A minimum length alone does not guarantee a strong password.
 - Read authorization: independent random 256-bit token, SHA-256 digest at rest, new versioned fragments. No custom encryption algorithm or cipher layering.
 - Automatic deployment runs type checks and regression tests before migrations and publication. Changes to build credentials or the GitHub integration are managed in Cloudflare, outside this repository.
 

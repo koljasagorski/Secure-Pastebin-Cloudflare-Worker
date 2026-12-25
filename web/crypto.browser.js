@@ -1,4 +1,11 @@
+import { argon2idAsync } from './argon2.browser.js';
+
 export const MAX_PLAINTEXT = 65536;
+// Passwords use Argon2id (RFC 9106): 64 MiB of memory, 3 passes. Links created before that
+// used PBKDF2. They still open and have all expired 30 days after the switch (2027-01-25).
+export const KDF = 'argon2id';
+export const LEGACY_KDF = 'pbkdf2';
+const ARGON2 = { m: 65536, t: 3, p: 1, dkLen: 32, asyncTick: 20 };
 export const ITERATIONS = 600000;
 // Cloudflare Workers accept at most 100 MB per request on Free/Pro, so all files go up together in one request.
 export const MAX_REQUEST = 100_000_000;
@@ -27,7 +34,30 @@ export async function createReadToken() {
   return { readToken: encode(token), readTokenHash: encode(await crypto.subtle.digest('SHA-256', token)) };
 }
 
-async function derive(password, salt) {
+// One Argon2id run yields a master secret. HKDF splits it into the AES key and the short-link
+// proof, so neither can be computed from the other. The last run is kept so that creating or
+// opening a short link costs one run instead of two; forgetPassword() drops it.
+let lastRun = null;
+function master(password, salt) {
+  const id = `${encode(salt)}:${password}`;
+  if (lastRun?.id !== id) {
+    lastRun = { id, key: argon2idAsync(new TextEncoder().encode(password), salt, ARGON2)
+      .then(bytes => crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey', 'deriveBits'])) };
+  }
+  return lastRun.key;
+}
+export function forgetPassword() {
+  lastRun = null;
+}
+function hkdf(info) {
+  return { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: new TextEncoder().encode(info) };
+}
+
+async function derive(password, salt, kdf) {
+  if (kdf === KDF) {
+    return crypto.subtle.deriveKey(hkdf('paste-key'), await master(password, salt), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  if (kdf !== LEGACY_KDF) throw new Error('Unsupported password format');
   const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITERATIONS, hash: 'SHA-256' },
     material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -38,20 +68,25 @@ async function newKey(password) {
   const secret = crypto.getRandomValues(new Uint8Array(password === null ? 32 : 16));
   const key = password === null
     ? await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt'])
-    : await derive(password, secret);
+    : await derive(password, secret, KDF);
   return { secret, key };
 }
 
-async function openKey(secret, password) {
+async function openKey(secret, password, kdf) {
   const bytes = decode(secret);
   return password === null
     ? crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['decrypt'])
-    : derive(password, bytes);
+    : derive(password, bytes, kdf);
 }
 
 // Proves knowledge of the password to the server without revealing it or the encryption key.
 // It uses a separate PBKDF2 domain, so it cannot be turned into the AES key. The server stores only its SHA-256.
-export async function authProof(password, salt) {
+export async function authProof(password, salt, kdf = KDF) {
+  if (kdf === KDF) {
+    const bits = await crypto.subtle.deriveBits(hkdf('short-link-auth'), await master(password, decode(salt)), 256);
+    return { proof: encode(bits), hash: encode(await crypto.subtle.digest('SHA-256', bits)) };
+  }
+  if (kdf !== LEGACY_KDF) throw new Error('Unsupported password format');
   const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
   const domain = new TextEncoder().encode('short-link-auth');
   const saltBytes = decode(salt);
@@ -101,8 +136,8 @@ export async function encryptFiles(files, password = null) {
   return { iv: encode(iv), ciphertext, secret: encode(secret), hasPassword: password !== null };
 }
 
-export async function decryptFiles(iv, ciphertext, secret, password = null) {
-  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(iv) }, await openKey(secret, password), ciphertext));
+export async function decryptFiles(iv, ciphertext, secret, password = null, kdf = KDF) {
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(iv) }, await openKey(secret, password, kdf), ciphertext));
   let offset = 4 + new DataView(plain.buffer).getUint32(0);
   if (offset > plain.length) throw new Error('Invalid file');
   const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain.subarray(4, offset)));
@@ -123,17 +158,17 @@ export function parseFragment(fragment) {
   const readToken = protectedLink ? parts.splice(2, 1)[0] : undefined;
   if (protectedLink && (!readToken || decode(readToken).length !== 32)) throw new Error('Invalid read token');
   const [id, secret, mode] = parts;
-  if (!/^[a-f0-9]{32}$/.test(id) || (parts.length !== 2 && parts.length !== 3) || (parts.length === 3 && mode !== 'pwd2')) {
+  if (!/^[a-f0-9]{32}$/.test(id) || (parts.length !== 2 && parts.length !== 3) || (parts.length === 3 && mode !== 'pwd2' && mode !== 'pwd3')) {
     throw new Error('Invalid or unsupported share link');
   }
-  const hasPassword = mode === 'pwd2';
+  const hasPassword = parts.length === 3;
   if (decode(secret).length !== (hasPassword ? 16 : 32)) throw new Error('Invalid share link');
-  return { id, secret, hasPassword, ...(protectedLink ? { readToken } : {}) };
+  return { id, secret, hasPassword, ...(hasPassword ? { kdf: mode === 'pwd3' ? KDF : LEGACY_KDF } : {}), ...(protectedLink ? { readToken } : {}) };
 }
 
-export async function decrypt(envelope, secret, password = null) {
+export async function decrypt(envelope, secret, password = null, kdf = KDF) {
   if (envelope.version !== 2) throw new Error('Unsupported message format');
-  const key = await openKey(secret, password);
+  const key = await openKey(secret, password, kdf);
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv) }, key, decode(envelope.data));
   return new TextDecoder('utf-8', { fatal: true }).decode(data);
 }

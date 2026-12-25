@@ -60,10 +60,11 @@ test('v3 links carry an independent read token and only its SHA-256 digest is st
   for (const password of [null, 'long test password']) {
     const encrypted = await encrypt('v3 message', password);
     assert.notEqual(access.readToken, encrypted.secret);
-    const fragment = `#v3:${'a'.repeat(32)}:${encrypted.secret}:${access.readToken}${password ? ':pwd2' : ''}`;
+    const fragment = `#v3:${'a'.repeat(32)}:${encrypted.secret}:${access.readToken}${password ? ':pwd3' : ''}`;
     assert.deepEqual(parseFragment(fragment), {
-      id: 'a'.repeat(32), secret: encrypted.secret, readToken: access.readToken, hasPassword: password !== null,
+      id: 'a'.repeat(32), secret: encrypted.secret, readToken: access.readToken, hasPassword: password !== null, ...(password ? { kdf: 'argon2id' } : {}),
     });
+    if (password) assert.equal(parseFragment(fragment.replace(':pwd3', ':pwd2')).kdf, 'pbkdf2');
     assert.throws(() => parseFragment(fragment.replace(access.readToken, 'AA')));
     assert.throws(() => parseFragment(fragment.replace(access.readToken, '')));
     assert.throws(() => parseFragment(fragment + ':extra'));
@@ -117,4 +118,46 @@ test('single-file links from before multi-file support still open; inconsistent 
   assert.equal(new TextDecoder().decode(old.data), 'abc');
   for (const size of [2, 4, -1, '3']) await assert.rejects(decryptFiles(...await seal({ files: [{ name: 'x', type: '', size }] }, 'abc')), /Invalid file/);
   await assert.rejects(decryptFiles(...await seal({ files: [] }, '')), /Invalid file/);
+});
+
+test('Argon2id matches the reference and RFC 9106 test vectors', async () => {
+  const { argon2idAsync } = await import('../web/argon2.browser.js');
+  const hex = bytes => Buffer.from(bytes).toString('hex');
+  assert.equal(hex(await argon2idAsync('password', 'somesalt', { t: 2, m: 65536, p: 1, dkLen: 32 })),
+    '09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7');
+  assert.equal(hex(await argon2idAsync(new Uint8Array(32).fill(1), new Uint8Array(16).fill(2), {
+    t: 3, m: 32, p: 4, dkLen: 32, key: new Uint8Array(8).fill(3), personalization: new Uint8Array(12).fill(4),
+  })), '0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659');
+});
+
+test('passwords use Argon2id; key and short-link proof are separate; PBKDF2 links still open', async () => {
+  const { encrypt, decrypt, authProof, forgetPassword, decode, encode } = await import('../web/crypto.browser.js');
+  const password = 'long test password';
+  const sealed = await encrypt('argon2 message', password);
+  const salt = decode(sealed.secret);
+  // Recompute the key independently: Argon2id, then HKDF with the documented label.
+  const { argon2idAsync } = await import('../web/argon2.browser.js');
+  const master = await crypto.subtle.importKey('raw', await argon2idAsync(password, salt, { m: 65536, t: 3, p: 1, dkLen: 32 }), 'HKDF', false, ['deriveKey', 'deriveBits']);
+  const hkdf = info => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: new TextEncoder().encode(info) });
+  const key = await crypto.subtle.deriveKey(hkdf('paste-key'), master, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(sealed.encryptedData.iv) }, key, decode(sealed.encryptedData.data));
+  assert.equal(new TextDecoder().decode(plain), 'argon2 message');
+  const auth = await authProof(password, sealed.secret);
+  assert.equal(auth.proof, encode(await crypto.subtle.deriveBits(hkdf('short-link-auth'), master, 256)));
+  forgetPassword();
+  assert.deepEqual(await authProof(password, sealed.secret), auth);
+  assert.notEqual((await authProof('another password!!', sealed.secret)).proof, auth.proof);
+  await assert.rejects(decrypt(sealed.encryptedData, sealed.secret, password, 'pbkdf2'));
+  await assert.rejects(decrypt(sealed.encryptedData, sealed.secret, password, 'scrypt'), /Unsupported/);
+
+  // A message sealed the old way: PBKDF2-HMAC-SHA-256, 600,000 iterations.
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey', 'deriveBits']);
+  const oldKey = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, oldKey, new TextEncoder().encode('old message'));
+  const envelope = { version: 2, iv: encode(iv), data: encode(data) };
+  assert.equal(await decrypt(envelope, sealed.secret, password, 'pbkdf2'), 'old message');
+  await assert.rejects(decrypt(envelope, sealed.secret, password));
+  const oldProof = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array([...salt, ...new TextEncoder().encode('short-link-auth')]), iterations: 600000, hash: 'SHA-256' }, material, 256);
+  assert.equal((await authProof(password, sealed.secret, 'pbkdf2')).proof, encode(oldProof));
 });
