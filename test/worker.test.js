@@ -156,7 +156,7 @@ test('client-supplied IDs cannot overwrite an existing message', async () => {
 });
 
 test('security headers cover HTML, assets, errors, and API responses', async () => {
-  for (const path of ['/', '/app.js', '/crypto.js', '/font.woff2', '/missing', '/api/read/invalid']) {
+  for (const path of ['/', '/app.js', '/crypto.js', '/argon2.browser.js', '/font.woff2', '/missing', '/api/read/invalid']) {
     const r = await mf.dispatchFetch('https://paste.test' + path);
     assert.equal(r.headers.get('cache-control'), 'no-store');
     assert.equal(r.headers.get('referrer-policy'), 'no-referrer');

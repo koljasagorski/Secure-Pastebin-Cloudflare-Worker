@@ -2,6 +2,7 @@ import HTML from '../web/index.html';
 import CSS from '../web/style.css';
 import APP from '../web/app.browser.js';
 import CRYPTO from '../web/crypto.browser.js';
+import ARGON2 from '../web/argon2.browser.js';
 import ICON from '../web/favicon.svg';
 import FONT from '../web/fonts/dm-sans.woff2';
 
@@ -120,7 +121,7 @@ function options(body: Record<string, unknown>, ttl: Set<number>): Options {
   if (!base64Bytes(readTokenHash, 32, 32)) throw new HttpError(400, 'A read token is required. Refresh the page and try again.');
   if (short !== undefined && typeof short !== 'boolean') throw new HttpError(400, 'Invalid options');
   // A short link has no key in it, so it is only offered together with a password.
-  // The PBKDF2 salt is public. authHash is the SHA-256 of a password-derived proof: the server
+  // The password salt is public. authHash is the SHA-256 of a password-derived proof: the server
   // releases (or burns) a short-link paste only for a matching proof, never for the code alone.
   if (short && (!hasPassword || !base64Bytes(salt, 16, 16) || !base64Bytes(authHash, 32, 32))) throw new HttpError(400, 'Short links require a password');
   return { expiresIn, burnAfterRead, hasPassword, readTokenHash, short: short === true, salt: short ? salt as string : null, authHash: short ? authHash as string : null };
@@ -275,6 +276,7 @@ export default {
         '/font.woff2': [FONT, 'font/woff2'],
         '/app.js': [APP, 'text/javascript; charset=utf-8'],
         '/crypto.js': [CRYPTO, 'text/javascript; charset=utf-8'],
+        '/argon2.browser.js': [ARGON2, 'text/javascript; charset=utf-8'],
         '/favicon.svg': [ICON, 'image/svg+xml'],
         '/favicon.ico': [ICON, 'image/svg+xml'],
       };

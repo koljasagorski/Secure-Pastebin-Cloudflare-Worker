@@ -1,4 +1,4 @@
-import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT } from '/crypto.js';
+import { encrypt, decrypt, encryptFiles, decryptFiles, checkFiles, authProof, forgetPassword, parseFragment, createReadToken, encode, decode, MAX_PLAINTEXT, KDF, LEGACY_KDF } from '/crypto.js';
 
 const $ = id => document.getElementById(id);
 const views = ['createView', 'resultBox', 'openView', 'passwordPrompt', 'decryptView'];
@@ -184,7 +184,7 @@ $('createView').addEventListener('submit', async event => {
     if (currentVersion !== viewVersion) return;
     $('shortBox').hidden = !result.shortCode;
     $('shortUrl').value = result.shortCode ? `${location.origin}/${result.shortCode}` : '';
-    $('shareUrl').value = `${location.origin}/#v3:${result.id}:${encrypted.secret}:${access.readToken}${encrypted.hasPassword ? ':pwd2' : ''}`;
+    $('shareUrl').value = `${location.origin}/#v3:${result.id}:${encrypted.secret}:${access.readToken}${encrypted.hasPassword ? ':pwd3' : ''}`;
     $('expiryTime').textContent = new Date(result.expiresAt).toLocaleString(undefined, {
       dateStyle: 'medium', timeStyle: 'short',
     });
@@ -200,6 +200,7 @@ $('createView').addEventListener('submit', async event => {
     $('resultTitle').focus();
   } catch (error) { if (currentVersion === viewVersion) showError(error.message); }
   finally {
+    forgetPassword();
     $('createFields').disabled = false;
     $('createView').setAttribute('aria-busy', 'false');
     $('btnText').textContent = 'Create private link';
@@ -211,8 +212,9 @@ async function reveal(password = null) {
   const currentData = pendingData;
   // Short links carry no key. Their salt comes from the server and the password does the rest.
   const secret = currentLink.short ? currentData.salt : currentLink.secret;
-  const plaintext = currentData.file ? null : await decrypt(currentData.data, secret, password);
-  const opened = currentData.file ? await decryptFiles(currentData.iv, currentData.bytes, secret, password) : null;
+  const kdf = currentLink.short ? currentData.kdf : currentLink.kdf;
+  const plaintext = currentData.file ? null : await decrypt(currentData.data, secret, password, kdf);
+  const opened = currentData.file ? await decryptFiles(currentData.iv, currentData.bytes, secret, password, kdf) : null;
   // A fragment change during decryption must not reveal a previous message.
   if (link !== currentLink || pendingData !== currentData) return;
   $('decryptedContent').hidden = Boolean(opened);
@@ -283,8 +285,16 @@ $('unlockForm').addEventListener('submit', async event => {
     const password = $('decryptPassword').value;
     if (pendingData.locked) {
       // A wrong password fails here and leaves the message untouched on the server.
-      const { proof } = await authProof(password, pendingData.salt);
-      const data = await api(`/api/short/${currentLink.short}`, { proof });
+      // Short links created before Argon2id carry a PBKDF2 proof, so that is tried second.
+      const { salt } = pendingData;
+      let data;
+      for (const kdf of [KDF, LEGACY_KDF]) {
+        const { proof } = await authProof(password, salt, kdf);
+        data = await api(`/api/short/${currentLink.short}`, { proof }).catch(error => {
+          if (kdf === LEGACY_KDF) throw error;
+        });
+        if (data) { data.kdf = kdf; break; }
+      }
       if (link !== currentLink) return;
       pendingData = data;
     }
@@ -296,6 +306,7 @@ $('unlockForm').addEventListener('submit', async event => {
     $('decryptPassword').setAttribute('aria-invalid', 'true');
     $('decryptPassword').focus();
   } finally {
+    forgetPassword();
     $('decryptBtn').disabled = false;
     $('decryptBtnText').textContent = 'Unlock message';
     $('unlockForm').setAttribute('aria-busy', 'false');
@@ -376,6 +387,7 @@ openFragment();
 // Clear the document before it can enter the browser's back/forward cache.
 window.addEventListener('pagehide', () => {
   viewVersion++;
+  forgetPassword();
   pendingData = null;
   openedFiles = [];
   $('openedFiles').replaceChildren();

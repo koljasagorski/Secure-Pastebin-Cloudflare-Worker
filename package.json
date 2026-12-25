@@ -18,10 +18,15 @@
     "build": "wrangler deploy --dry-run --outdir dist",
     "check": "npm run typecheck && npm test",
     "deploy": "npm run db:remote && wrangler deploy",
-    "pretest": "npm run build"
+    "pretest": "npm run build",
+    "vendor": "esbuild scripts/argon2.entry.js --bundle --format=esm --log-level=warning --outfile=web/argon2.browser.js",
+    "prepare": "npm run vendor",
+    "prebuild": "npm run vendor"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261001.1",
+    "@noble/hashes": "2.5.1",
+    "esbuild": "0.28.2",
     "miniflare": "5.20261217.1",
     "typescript": "7.0.2",
     "wrangler": "4.177.0"
